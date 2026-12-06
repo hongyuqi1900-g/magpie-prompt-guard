@@ -1,5 +1,5 @@
-// Prompt Guard Web Console — zero dependencies, strictly relative URLs,
-// sandbox-safe (no inline scripts/handlers, works through Magpie's reverse proxy).
+// Prompt Guard Web Console — Magpie-native UI, sandbox-safe (no inline handlers,
+// no window.confirm), strictly relative URLs for Magpie pageservice reverse proxy.
 
 (() => {
   const token = document.querySelector('meta[name="prompt-guard-token"]')?.getAttribute("content") || ""
@@ -14,17 +14,19 @@
   const state = {
     tab: "monitor",
     subtab: "diff",
-    diffView: "split",
-    onlyChanged: true,
+    diffView: "split", // "split" | "unified" | "before" | "after"
+    onlyChanged: false, // default false so users immediately see BOTH full original & sanitized prompts even when testing!
     compactLines: true,
     config: null,
     groups: [],
+    activeGroup: "all", // "all" or group id
     traces: [],
     selectedId: null,
     selectedTrace: null,
     summary: null,
+    lastBenchAfter: "",
     filters: { q: "", agent: "", modifiedOnly: false },
-    rulesFilter: { q: "", group: "" },
+    rulesSearch: "",
     reloadedOnce: false,
   }
 
@@ -58,7 +60,6 @@
   }
 
   async function apiPost(path, payload = {}) {
-    // Use text/plain carrying JSON so Origin: null sandboxed frames avoid PNA/CORS preflight issues.
     const res = await fetch(apiUrl(path), {
       method: "POST",
       headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -86,7 +87,23 @@
     el.textContent = msg
     el.classList.remove("hidden")
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600)
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2500)
+  }
+
+  async function copyText(str, okMsg = "已复制到剪贴板") {
+    try {
+      await navigator.clipboard.writeText(str)
+      showToast(okMsg)
+    } catch {
+      const ta = document.createElement("textarea")
+      ta.value = str
+      ta.style.position = "fixed"
+      ta.style.opacity = "0"
+      document.body.appendChild(ta)
+      ta.select()
+      try { document.execCommand("copy"); showToast(okMsg) } catch { showToast("复制失败，请手动选中复制") }
+      ta.remove()
+    }
   }
 
   function esc(str) {
@@ -106,8 +123,27 @@
 
   function fmtTime(ts) {
     if (!ts) return "-"
-    const d = new Date(ts)
-    return d.toLocaleTimeString([], { hour12: false })
+    return new Date(ts).toLocaleTimeString([], { hour12: false })
+  }
+
+  function armConfirm(btn, confirmLabel) {
+    if (btn.dataset.armed === "1") {
+      clearTimeout(Number(btn.dataset.armTimer))
+      delete btn.dataset.armed
+      btn.textContent = btn.dataset.origLabel || btn.textContent
+      return true
+    }
+    btn.dataset.origLabel = btn.textContent
+    btn.dataset.armed = "1"
+    btn.textContent = confirmLabel
+    const t = setTimeout(() => {
+      if (btn.dataset.armed === "1") {
+        delete btn.dataset.armed
+        btn.textContent = btn.dataset.origLabel
+      }
+    }, 3000)
+    btn.dataset.armTimer = String(t)
+    return false
   }
 
   // ── Summary & Header ────────────────────────────────────────────────────────
@@ -118,15 +154,15 @@
     $("kpi-inflight").textContent = `进行中 ${s.inFlight}`
     $("kpi-modified").textContent = fmtNum(s.modifiedRequests)
     const rate = s.totalRequests ? Math.round((s.modifiedRequests / s.totalRequests) * 100) : 0
-    $("kpi-rate").textContent = `命中率 ${rate}%`
+    $("kpi-rate").textContent = `${rate}%`
     $("kpi-hits").textContent = fmtNum(s.totalHits)
     $("kpi-top-rule").textContent = s.topRules?.[0]
-      ? `最高频: ${s.topRules[0].ruleName} (×${s.topRules[0].count})`
+      ? `${s.topRules[0].ruleName} (×${s.topRules[0].count})`
       : "暂无命中"
     $("kpi-latency").textContent = `${fmtNum(s.avgLatencyMs)} ms`
-    $("kpi-failed").textContent = `失败 ${s.failed}`
+    $("kpi-failed").textContent = `断开/失败 ${s.failed}`
     $("kpi-tokens").textContent = fmtNum(s.tokens?.totalTokens || 0)
-    $("kpi-cache").textContent = `缓存命中 ${fmtNum(s.tokens?.cacheReadTokens || 0)}`
+    $("kpi-cache").textContent = `缓存 ${fmtNum(s.tokens?.cacheReadTokens || 0)}`
     $("rule-count-label").textContent = `已启用 ${s.activeRules} / ${s.totalRules} 条规则`
 
     const activeMode = !s.enabled ? "off" : s.mode
@@ -134,7 +170,6 @@
       b.classList.toggle("active", b.dataset.mode === activeMode)
     })
 
-    // Populate agent dropdown
     const sel = $("filter-agent")
     const cur = sel.value
     const opts = ['<option value="">全部客户端</option>']
@@ -157,25 +192,29 @@
   function renderTraceList() {
     const listEl = $("trace-list")
     if (!state.traces.length) {
-      listEl.innerHTML = '<div class="empty-state">暂无符合条件的请求记录</div>'
+      listEl.innerHTML = '<div class="empty-state">等待客户端请求进入 Magpie 网关…<br><span class="muted">即使尚未登录上游账号，请求也会先被此处拦截记录。</span></div>'
       return
     }
     listEl.innerHTML = state.traces.map((t) => {
       const sel = t.id === state.selectedId ? " selected" : ""
-      let statusBadge = '<span class="badge">放行</span>'
-      if (t.status === "in_flight") statusBadge = '<span class="badge badge-dry">进行中…</span>'
-      else if (t.status === "error") statusBadge = '<span class="badge badge-err">失败</span>'
-      else if (t.applied) statusBadge = `<span class="badge badge-mod">改写 ×${t.totalHits}</span>`
-      else if (t.changed) statusBadge = `<span class="badge badge-dry">模拟 ×${t.totalHits}</span>`
-      else statusBadge = '<span class="badge badge-ok">原样放行</span>'
+      let badge = '<span class="badge badge-ok">原样放行</span>'
+      if (t.status === "in_flight") {
+        badge = t.applied ? `<span class="badge badge-mod">改写 ×${t.totalHits} · 请求中</span>` : '<span class="badge badge-dry">进行中…</span>'
+      } else if (t.status === "error") {
+        badge = t.applied ? `<span class="badge badge-mod">已清洗 ×${t.totalHits} · 上游断开</span>` : '<span class="badge badge-err">上游断开/失败</span>'
+      } else if (t.applied) {
+        badge = `<span class="badge badge-mod">已清洗 ×${t.totalHits}</span>`
+      } else if (t.changed) {
+        badge = `<span class="badge badge-dry">模拟命中 ×${t.totalHits}</span>`
+      }
 
       const latency = t.latencyMs != null ? `${t.latencyMs}ms` : ""
-      const preview = t.queryPreview || t.outputPreview || "(无文本摘要)"
+      const preview = t.queryPreview || t.outputPreview || "(系统提示词 / 无用户摘要)"
       return `
         <button type="button" class="trace-item${sel}" data-trace-id="${esc(t.id)}">
           <div class="trace-row-top">
             <span class="badge badge-agent">${esc(t.agent || "unknown")}</span>
-            ${statusBadge}
+            ${badge}
             <span class="trace-time">${esc(fmtTime(t.startedAt))}</span>
           </div>
           <div class="trace-row-mid">
@@ -227,28 +266,18 @@
 
     if (viewMode === "unified") {
       const body = rows.map((r) => {
-        if (r.kind === "gap") {
-          return `<tr class="row-gap"><td colspan="2">⋯ 折叠 ${r.skipped} 行未修改内容 ⋯</td></tr>`
-        }
-        if (r.kind === "eq") {
-          return `<tr><td class="ln">${r.leftNo ?? ""}</td><td>${renderChunks(r.left)}</td></tr>`
-        }
+        if (r.kind === "gap") return `<tr class="row-gap"><td colspan="2">⋯ 折叠 ${r.skipped} 行未修改内容 ⋯</td></tr>`
+        if (r.kind === "eq") return `<tr><td class="ln">${r.leftNo ?? ""}</td><td>${renderChunks(r.left)}</td></tr>`
         let html = ""
-        if (r.left && r.left.length) {
-          html += `<tr class="u-del"><td class="ln">-${r.leftNo ?? ""}</td><td>${renderChunks(r.left)}</td></tr>`
-        }
-        if (r.right && r.right.length) {
-          html += `<tr class="u-add"><td class="ln">+${r.rightNo ?? ""}</td><td>${renderChunks(r.right)}</td></tr>`
-        }
+        if (r.left?.length) html += `<tr class="u-del"><td class="ln">-${r.leftNo ?? ""}</td><td>${renderChunks(r.left)}</td></tr>`
+        if (r.right?.length) html += `<tr class="u-add"><td class="ln">+${r.rightNo ?? ""}</td><td>${renderChunks(r.right)}</td></tr>`
         return html
       }).join("")
       return `<table class="diff-table"><thead><tr><th style="width:52px">行号</th><th>统一对比（红删 / 绿增）</th></tr></thead><tbody>${body}</tbody></table>`
     }
 
     const body = rows.map((r) => {
-      if (r.kind === "gap") {
-        return `<tr class="row-gap"><td colspan="4">⋯ 折叠 ${r.skipped} 行未修改内容 ⋯</td></tr>`
-      }
+      if (r.kind === "gap") return `<tr class="row-gap"><td colspan="4">⋯ 折叠 ${r.skipped} 行未修改内容 ⋯</td></tr>`
       return `
         <tr class="row-${r.kind}">
           <td class="ln">${r.leftNo ?? ""}</td>
@@ -263,9 +292,9 @@
         <thead>
           <tr>
             <th style="width:42px">#</th>
-            <th>入站原文 (Client)</th>
+            <th>入站原文 (客户端发来)</th>
             <th style="width:42px">#</th>
-            <th>实际出站 (Sanitized)</th>
+            <th>处理后提示词 (发往上游)</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -289,17 +318,17 @@
 
     const stEl = $("det-status")
     stEl.className = "badge " + (t.status === "error" ? "badge-err" : t.status === "in_flight" ? "badge-dry" : "badge-ok")
-    stEl.textContent = t.status === "error" ? "失败" : t.status === "in_flight" ? "进行中" : "完成"
+    stEl.textContent = t.status === "error" ? "上游断开/失败" : t.status === "in_flight" ? "进行中" : "上游已完成"
 
     const modeEl = $("det-mode")
     modeEl.className = "badge " + (t.applied ? "badge-mod" : "badge-dry")
-    modeEl.textContent = t.applied ? `已改写 ×${t.totalHits}` : t.changed ? `Dry-Run 命中 ×${t.totalHits}` : `未命中 (${t.mode})`
+    modeEl.textContent = t.applied ? `已清洗 ×${t.totalHits}` : t.changed ? `Dry-Run 命中 ×${t.totalHits}` : `未命中 (${t.mode})`
 
     const u = t.output?.usage
     const meta = [
       `时间: ${new Date(t.startedAt).toLocaleString()}`,
       t.latencyMs != null ? `耗时: ${t.latencyMs} ms` : "耗时: 进行中",
-      u ? `Token: in ${fmtNum(u.inputTokens)} / out ${fmtNum(u.outputTokens)} / cache ${fmtNum(u.cacheReadTokens)}` : "",
+      u && u.totalTokens ? `Token: in ${fmtNum(u.inputTokens)} / out ${fmtNum(u.outputTokens)} / cache ${fmtNum(u.cacheReadTokens)}` : "",
       t.origin ? `来源: ${t.origin}` : "",
       t.cwd ? `目录: ${t.cwd}` : "",
       t.skippedReason ? `跳过原因: ${t.skippedReason}` : "",
@@ -307,18 +336,26 @@
     $("det-meta").innerHTML = meta.map((m) => `<span>${esc(m)}</span>`).join("")
     $("det-hits-pill").textContent = String(t.totalHits || 0)
 
-    // Subview 1: Diff
+    // Subview 1: Prompt Diff / Plain Before / Plain After
     const segs = t.segments || []
     const visibleSegs = state.onlyChanged ? segs.filter((s) => s.changed) : segs
     if (!visibleSegs.length) {
       $("subview-diff").innerHTML = state.onlyChanged && segs.length
-        ? '<div class="empty-state">本条请求未触发任何改写规则。取消勾选「仅看改动段」可查看完整入站原文。</div>'
-        : '<div class="empty-state">本条请求没有可解析的文本段。</div>'
+        ? '<div class="empty-state">本条请求未触发改写规则。取消勾选右上角「只看改动段」即可查看全部入站原文。</div>'
+        : '<div class="empty-state">本条请求没有文本内容。</div>'
     } else {
-      $("subview-diff").innerHTML = visibleSegs.map((seg) => {
+      $("subview-diff").innerHTML = visibleSegs.map((seg, idx) => {
         const badge = seg.changed
           ? `<span class="badge badge-mod">命中 ×${seg.hitCount}</span>`
-          : '<span class="badge">未改写</span>'
+          : '<span class="badge">未改动</span>'
+        let bodyHtml = ""
+        if (state.diffView === "before") {
+          bodyHtml = `<pre class="plain-pre">${esc(seg.before)}</pre>`
+        } else if (state.diffView === "after") {
+          bodyHtml = `<pre class="plain-pre">${esc(seg.after)}</pre>`
+        } else {
+          bodyHtml = renderDiffTable(seg.diff, state.diffView, state.compactLines)
+        }
         return `
           <div class="seg-card">
             <div class="seg-head">
@@ -327,9 +364,13 @@
                 <span class="badge">${esc(seg.scope)}</span>
                 ${badge}
               </div>
-              <div class="seg-head-right">${seg.beforeChars} → ${seg.afterChars} chars</div>
+              <div class="seg-head-right">
+                <span>${seg.beforeChars} → ${seg.afterChars} chars</span>
+                <button type="button" class="btn btn-ghost btn-xs btn-copy-seg" data-seg-idx="${idx}" data-which="before">复制原文</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-copy-seg" data-seg-idx="${idx}" data-which="after">复制处理后</button>
+              </div>
             </div>
-            ${renderDiffTable(seg.diff, state.diffView, state.compactLines)}
+            ${bodyHtml}
           </div>
         `
       }).join("")
@@ -368,13 +409,13 @@
     const out = t.output
     const parts = []
     if (out?.error) {
-      parts.push(`<div class="out-card"><div class="card-title"><span class="badge badge-err">上游错误</span></div><pre class="out-pre">${esc(out.error)}</pre></div>`)
+      parts.push(`<div class="out-card"><div class="panel-head"><span class="badge badge-err">上游返回 / 断开原因</span></div><pre class="out-pre">${esc(out.error)}</pre></div>`)
     }
     if (out?.thinking) {
-      parts.push(`<div class="out-card"><details><summary class="card-title" style="cursor:pointer">思考过程 (Thinking · ${out.thinking.length} chars)</summary><pre class="out-pre">${esc(out.thinking)}</pre></details></div>`)
+      parts.push(`<div class="out-card"><details><summary class="panel-head" style="cursor:pointer">思考过程 (Thinking · ${out.thinking.length} chars)</summary><pre class="out-pre">${esc(out.thinking)}</pre></details></div>`)
     }
     if (out?.text) {
-      parts.push(`<div class="out-card"><div class="card-title"><span>模型回复正文</span><span class="muted">${esc(out.stopReason || "")}</span></div><pre class="out-pre">${esc(out.text)}</pre></div>`)
+      parts.push(`<div class="out-card"><div class="panel-head"><span>模型回复正文</span><span class="muted">${esc(out.stopReason || "")}</span></div><pre class="out-pre">${esc(out.text)}</pre></div>`)
     }
     if (out?.toolCalls?.length) {
       const tcHtml = out.toolCalls.map((tc) => `
@@ -383,15 +424,20 @@
           <pre class="out-pre">${esc(tc.inputPreview)}</pre>
         </div>
       `).join("")
-      parts.push(`<div class="out-card"><div class="card-title">工具调用 (${out.toolCalls.length})</div>${tcHtml}</div>`)
+      parts.push(`<div class="out-card"><div class="panel-head">工具调用 (${out.toolCalls.length})</div>${tcHtml}</div>`)
     }
     if (!parts.length) {
-      parts.push(`<div class="out-card"><div class="empty-state">${t.status === "in_flight" ? "模型正在流式生成中，完成后将自动刷新…" : "无输出文本记录"}</div></div>`)
+      const hint = t.status === "error"
+        ? "请求已在 Magpie 网关处断开（例如上游未登录或测试阻断），未产生模型输出。你可以在「提示词对照」中检查完整入站原文与处理后结果。"
+        : t.status === "in_flight"
+          ? "请求正在流式进行中，完成后会自动刷新…"
+          : "无输出文本记录"
+      parts.push(`<div class="out-card"><div class="empty-state">${hint}</div></div>`)
     }
 
     parts.push(`
       <div class="out-card">
-        <div class="card-title">请求元数据</div>
+        <div class="panel-head">请求元数据</div>
         <div class="kv-grid">
           <div class="kv-box"><div class="kv-k">Trace ID</div><div class="kv-v">${esc(t.id)}</div></div>
           <div class="kv-box"><div class="kv-k">Session</div><div class="kv-v">${esc(t.session || "-")}</div></div>
@@ -405,113 +451,119 @@
     $("subview-output").innerHTML = parts.join("")
   }
 
-  // ── Rules Manager ───────────────────────────────────────────────────────────
+  // ── Master-Detail Rules Studio ──────────────────────────────────────────────
   async function loadRules() {
     const data = await apiGet("./api/rules")
     if (!data) return
     state.config = data.config
     state.groups = data.groups || []
-    populateGroupSelects()
-    renderRules()
+    populateGroupFormSelect()
+    renderRulesStudio()
   }
 
-  function populateGroupSelects() {
-    const filterSel = $("rules-group-filter")
+  function populateGroupFormSelect() {
     const formSel = $("rf-group")
-    const curFilter = filterSel.value
-    filterSel.innerHTML = '<option value="">全部 12 组客户端</option>' +
-      state.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.zh || g.label)}</option>`).join("")
-    filterSel.value = curFilter
-
     formSel.innerHTML = state.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.zh || g.label)}</option>`).join("")
     formSel.value = "custom"
   }
 
-  function renderRules() {
+  function renderRulesStudio() {
     if (!state.config) return
-    const q = state.rulesFilter.q.trim().toLowerCase()
-    const groupFilter = state.rulesFilter.group
-    const container = $("rules-groups-container")
-
+    const allRules = state.config.rules || []
     const byGroup = new Map()
     for (const g of state.groups) byGroup.set(g.id, [])
-    for (const r of state.config.rules || []) {
+    for (const r of allRules) {
       const gid = byGroup.has(r.group) ? r.group : "custom"
-      if (groupFilter && gid !== groupFilter) continue
-      if (q) {
-        const hay = `${r.name} ${r.pattern} ${r.replacement} ${r.id}`.toLowerCase()
-        if (!hay.includes(q)) continue
-      }
       byGroup.get(gid).push(r)
     }
 
-    const cards = []
-    for (const g of state.groups) {
-      if (groupFilter && g.id !== groupFilter) continue
-      const list = byGroup.get(g.id) || []
-      if (!list.length && g.id !== "custom") continue
-      const onCount = list.filter((r) => r.enabled).length
-      const rows = list.length ? list.map((r) => `
-        <div class="rule-row${r.enabled ? "" : " disabled"}" data-rule-id="${esc(r.id)}">
-          <input type="checkbox" class="rule-toggle" data-rule-id="${esc(r.id)}" ${r.enabled ? "checked" : ""}>
-          <div class="rule-main">
-            <div class="rule-title-line">
-              <span class="rule-name">${esc(r.name)}</span>
-              <span class="badge">${esc(r.mode)}</span>
-              ${(r.scopes || []).map((s) => `<span class="badge badge-agent">${esc(s)}</span>`).join("")}
-              ${r.preserveCodeBlocks ? '<span class="badge badge-ok">保护代码</span>' : ""}
-              ${r.agents?.length ? `<span class="badge badge-mod">仅限: ${esc(r.agents.join(","))}</span>` : ""}
-            </div>
-            <div class="rule-pat">
-              <span>${esc(r.pattern)}</span>
-              <span class="rule-arrow">→</span>
-              <span>${r.replacement === "" ? "<em>(删除)</em>" : esc(r.replacement)}</span>
-            </div>
-          </div>
-          <div class="rule-ops">
-            <button type="button" class="btn btn-ghost btn-sm btn-edit-rule" data-rule-id="${esc(r.id)}">编辑</button>
-            <button type="button" class="btn btn-danger btn-sm btn-del-rule" data-rule-id="${esc(r.id)}">删除</button>
-          </div>
-        </div>
-      `).join("") : '<div class="empty-state">暂无自定义规则，点击右上角「+ 新建自定义规则」添加。</div>'
+    // Left sidebar navigation
+    const totalOn = allRules.filter((r) => r.enabled).length
+    const navItems = [
+      `
+        <button type="button" class="group-nav-item${state.activeGroup === "all" ? " active" : ""}" data-nav-group="all">
+          <span class="group-nav-name">全部客户端规则</span>
+          <span class="group-nav-count">${totalOn}/${allRules.length}</span>
+        </button>
+      `,
+      ...state.groups.map((g) => {
+        const list = byGroup.get(g.id) || []
+        const on = list.filter((r) => r.enabled).length
+        const active = state.activeGroup === g.id ? " active" : ""
+        return `
+          <button type="button" class="group-nav-item${active}" data-nav-group="${esc(g.id)}" title="${esc(g.zh || g.label)}">
+            <span class="group-nav-name">${esc(g.zh || g.label)}</span>
+            <span class="group-nav-count">${on}/${list.length}</span>
+          </button>
+        `
+      }),
+    ]
+    $("group-nav-list").innerHTML = navItems.join("")
 
-      cards.push(`
-        <div class="group-card">
-          <div class="group-head">
-            <div class="group-title">
-              <span>${esc(g.zh || g.label)}</span>
-              <span class="badge">${onCount} / ${list.length}</span>
-            </div>
-            ${list.length ? `
-              <div class="group-actions">
-                <button type="button" class="btn btn-ghost btn-sm btn-group-toggle" data-group="${esc(g.id)}" data-enable="1">全开</button>
-                <button type="button" class="btn btn-ghost btn-sm btn-group-toggle" data-group="${esc(g.id)}" data-enable="0">全关</button>
-              </div>
-            ` : ""}
-          </div>
-          ${rows}
-        </div>
-      `)
+    // Right pane header + filtered rules
+    const activeGroupObj = state.groups.find((g) => g.id === state.activeGroup)
+    const groupRules = state.activeGroup === "all" ? allRules : (byGroup.get(state.activeGroup) || [])
+    const groupOn = groupRules.filter((r) => r.enabled).length
+    $("active-group-title").textContent = state.activeGroup === "all"
+      ? "全部客户端规则"
+      : (activeGroupObj?.zh || activeGroupObj?.label || state.activeGroup)
+    $("active-group-badge").textContent = `已启用 ${groupOn} / ${groupRules.length}`
+
+    const q = state.rulesSearch.trim().toLowerCase()
+    const filtered = q
+      ? groupRules.filter((r) => `${r.name} ${r.pattern} ${r.replacement} ${r.id} ${r.group}`.toLowerCase().includes(q))
+      : groupRules
+
+    const container = $("rules-list-container")
+    if (!filtered.length) {
+      container.innerHTML = `<div class="empty-state">${q ? "没有匹配当前搜索词的规则。" : "此分组暂无规则，点击右上角「+ 新建规则」添加。"}</div>`
+      return
     }
-    container.innerHTML = cards.join("") || '<div class="empty-state">没有匹配的规则</div>'
+
+    const groupLabelMap = new Map(state.groups.map((g) => [g.id, g.zh || g.label]))
+    container.innerHTML = filtered.map((r) => `
+      <div class="rule-card${r.enabled ? "" : " disabled"}" data-rule-id="${esc(r.id)}">
+        <label class="switch" title="启用/停用规则">
+          <input type="checkbox" class="rule-toggle" data-rule-id="${esc(r.id)}" ${r.enabled ? "checked" : ""}>
+          <span class="slider"></span>
+        </label>
+        <div class="rule-body">
+          <div class="rule-head-line">
+            <span class="rule-name">${esc(r.name)}</span>
+            ${state.activeGroup === "all" ? `<span class="badge">${esc(groupLabelMap.get(r.group) || r.group)}</span>` : ""}
+            <span class="badge">${esc(r.mode)}</span>
+            ${(r.scopes || []).map((s) => `<span class="badge badge-agent">${esc(s)}</span>`).join("")}
+            ${r.preserveCodeBlocks ? '<span class="badge badge-ok">保护代码</span>' : ""}
+            ${r.agents?.length ? `<span class="badge badge-mod">仅限: ${esc(r.agents.join(","))}</span>` : ""}
+          </div>
+          <div class="rule-transform">
+            <div class="rule-from">${esc(r.pattern)}</div>
+            <div class="rule-arrow">→</div>
+            <div class="rule-to">${r.replacement === "" ? "<em>(整段删除)</em>" : esc(r.replacement)}</div>
+          </div>
+        </div>
+        <div class="rule-ops">
+          <button type="button" class="btn btn-ghost btn-xs btn-edit-rule" data-rule-id="${esc(r.id)}">编辑</button>
+          <button type="button" class="btn btn-danger btn-xs btn-del-rule" data-rule-id="${esc(r.id)}">删除</button>
+        </div>
+      </div>
+    `).join("")
   }
 
   async function saveConfig(nextCfg, msg = "配置已保存并立即生效") {
     const data = await apiPost("./api/rules", nextCfg)
     if (!data) return
     state.config = data.config
-    renderRules()
+    renderRulesStudio()
     await refreshSummary()
     showToast(msg)
   }
 
-  function openRuleEditor(rule = null) {
-    const panel = $("rule-editor-panel")
-    panel.classList.remove("hidden")
+  function openRuleModal(rule = null) {
     $("editor-title").textContent = rule ? `编辑规则 · ${rule.name}` : "新建自定义规则"
     $("rf-id").value = rule ? rule.id : ""
     $("rf-name").value = rule ? rule.name : ""
-    $("rf-group").value = rule ? (rule.group || "custom") : "custom"
+    $("rf-group").value = rule ? (rule.group || "custom") : (state.activeGroup !== "all" ? state.activeGroup : "custom")
     $("rf-mode").value = rule ? (rule.mode || "phrase") : "phrase"
     $("rf-flags").value = rule ? (rule.flags || "gi") : "gi"
     $("rf-pattern").value = rule ? rule.pattern : ""
@@ -525,7 +577,12 @@
     document.querySelectorAll('input[name="rf-scope"]').forEach((cb) => {
       cb.checked = scopes.has(cb.value)
     })
-    panel.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    $("rule-modal-backdrop").classList.remove("hidden")
+    $("rf-name").focus()
+  }
+
+  function closeRuleModal() {
+    $("rule-modal-backdrop").classList.add("hidden")
   }
 
   // ── Test Bench ──────────────────────────────────────────────────────────────
@@ -569,6 +626,8 @@
       agent: $("bench-agent").value.trim(),
     })
     if (!data) return
+    state.lastBenchAfter = data.after || ""
+    $("btn-copy-bench").classList.toggle("hidden", !data.after)
     $("bench-summary").textContent = data.changed
       ? `命中 ${data.totalHits} 处 · ${data.before.length} → ${data.after.length} chars`
       : "未命中任何规则（原样放行）"
@@ -587,19 +646,19 @@
     es = new EventSource(apiUrl("./api/stream"))
     es.addEventListener("hello", () => {
       dot.className = "sse-dot live"
-      lbl.textContent = "实时监控已连接"
+      lbl.textContent = "实时已连接"
     })
     es.addEventListener("trace:start", (ev) => {
       try {
         const { trace } = JSON.parse(ev.data)
-        upsertTraceItem(trace)
+        upsertTraceItem(trace, true)
         refreshSummary()
       } catch {}
     })
     es.addEventListener("trace:done", (ev) => {
       try {
         const { trace } = JSON.parse(ev.data)
-        upsertTraceItem(trace)
+        upsertTraceItem(trace, false)
         refreshSummary()
         if (state.selectedId === trace.id) selectTrace(trace.id)
       } catch {}
@@ -617,20 +676,19 @@
         const { config } = JSON.parse(ev.data)
         if (config) {
           state.config = config
-          renderRules()
+          renderRulesStudio()
         }
       } catch {}
       refreshSummary()
     })
     es.onerror = () => {
       dot.className = "sse-dot err"
-      lbl.textContent = "连接断开，自动重连中…"
+      lbl.textContent = "重连中…"
     }
   }
 
-  function upsertTraceItem(item) {
+  function upsertTraceItem(item, autoSelectIfEmpty) {
     if (!item || !item.id) return
-    // Respect active filters
     if (state.filters.agent && String(item.agent || "").toLowerCase() !== state.filters.agent.toLowerCase()) return
     if (state.filters.modifiedOnly && !item.changed) return
     const idx = state.traces.findIndex((t) => t.id === item.id)
@@ -638,7 +696,7 @@
     else state.traces.unshift(item)
     if (state.traces.length > 200) state.traces.length = 200
     renderTraceList()
-    if (!state.selectedId) selectTrace(item.id)
+    if (autoSelectIfEmpty && !state.selectedId) selectTrace(item.id)
   }
 
   // ── Event Wiring ────────────────────────────────────────────────────────────
@@ -677,19 +735,27 @@
     renderTraceDetail()
   })
 
+  $("subview-diff").addEventListener("click", (e) => {
+    const btn = e.target.closest(".btn-copy-seg")
+    if (!btn || !state.selectedTrace) return
+    const segs = state.onlyChanged
+      ? (state.selectedTrace.segments || []).filter((s) => s.changed)
+      : (state.selectedTrace.segments || [])
+    const seg = segs[Number(btn.dataset.segIdx)]
+    if (!seg) return
+    const which = btn.dataset.which
+    copyText(which === "before" ? seg.before : seg.after, which === "before" ? "已复制入站原文" : "已复制处理后提示词")
+  })
+
   document.querySelectorAll(".mode-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       try {
         if (!state.config) await loadRules()
         const target = btn.dataset.mode
         const next = { ...state.config }
-        if (target === "off") {
-          next.enabled = false
-        } else {
-          next.enabled = true
-          next.mode = target
-        }
-        await saveConfig(next, target === "enforce" ? "已切换为「执行清洗」" : target === "dry-run" ? "已切换为「仅监控 Dry-Run」" : "已暂停规则清洗")
+        if (target === "off") next.enabled = false
+        else { next.enabled = true; next.mode = target }
+        await saveConfig(next, target === "enforce" ? "已切换为「执行清洗」" : target === "dry-run" ? "已切换为「仅监控 Dry-Run」" : "已暂停清洗")
       } catch (e) {
         showToast(`切换失败: ${e.message}`)
       }
@@ -715,29 +781,8 @@
     state.filters.modifiedOnly = e.target.checked
     refreshTraces()
   })
-  // Sandbox-safe two-click confirmation (Magpie's `sandbox allow-scripts` blocks window.confirm).
-  function armConfirm(btn, confirmLabel) {
-    if (btn.dataset.armed === "1") {
-      clearTimeout(Number(btn.dataset.armTimer))
-      delete btn.dataset.armed
-      btn.textContent = btn.dataset.origLabel || btn.textContent
-      return true
-    }
-    btn.dataset.origLabel = btn.textContent
-    btn.dataset.armed = "1"
-    btn.textContent = confirmLabel
-    const t = setTimeout(() => {
-      if (btn.dataset.armed === "1") {
-        delete btn.dataset.armed
-        btn.textContent = btn.dataset.origLabel
-      }
-    }, 3000)
-    btn.dataset.armTimer = String(t)
-    return false
-  }
-
   $("btn-clear-traces").addEventListener("click", async (e) => {
-    if (!armConfirm(e.currentTarget, "再次点击确认清空")) return
+    if (!armConfirm(e.currentTarget, "确认清空?")) return
     try {
       await apiPost("./api/traces/clear", {})
       showToast("已清空监控记录")
@@ -746,24 +791,45 @@
     }
   })
 
-  // Rules tab interactions
+  // Master-Detail Rules Studio interactions
+  $("group-nav-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-nav-group]")
+    if (!btn) return
+    state.activeGroup = btn.dataset.navGroup
+    renderRulesStudio()
+  })
   $("rules-search").addEventListener("input", (e) => {
-    state.rulesFilter.q = e.target.value
-    renderRules()
+    state.rulesSearch = e.target.value
+    renderRulesStudio()
   })
-  $("rules-group-filter").addEventListener("change", (e) => {
-    state.rulesFilter.group = e.target.value
-    renderRules()
+  $("btn-new-rule").addEventListener("click", () => openRuleModal(null))
+  $("btn-close-editor").addEventListener("click", closeRuleModal)
+  $("btn-cancel-editor").addEventListener("click", closeRuleModal)
+  $("rule-modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("rule-modal-backdrop")) closeRuleModal()
   })
-  $("btn-new-rule").addEventListener("click", () => openRuleEditor(null))
-  $("btn-close-editor").addEventListener("click", () => $("rule-editor-panel").classList.add("hidden"))
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeRuleModal()
+  })
+
+  $("btn-group-enable-all").addEventListener("click", async () => {
+    if (!state.config) return
+    const rules = state.config.rules.map((r) => (state.activeGroup === "all" || r.group === state.activeGroup) ? { ...r, enabled: true } : r)
+    try { await saveConfig({ ...state.config, rules }, "已启用当前分组全部规则") } catch (err) { showToast(`保存失败: ${err.message}`) }
+  })
+  $("btn-group-disable-all").addEventListener("click", async () => {
+    if (!state.config) return
+    const rules = state.config.rules.map((r) => (state.activeGroup === "all" || r.group === state.activeGroup) ? { ...r, enabled: false } : r)
+    try { await saveConfig({ ...state.config, rules }, "已停用当前分组全部规则") } catch (err) { showToast(`保存失败: ${err.message}`) }
+  })
+
   $("btn-reset-rules").addEventListener("click", async (e) => {
-    if (!armConfirm(e.currentTarget, "再次点击确认恢复")) return
+    if (!armConfirm(e.currentTarget, "确认恢复?")) return
     try {
       const data = await apiPost("./api/rules/reset", {})
       if (data) {
         state.config = data.config
-        renderRules()
+        renderRulesStudio()
         await refreshSummary()
         showToast("已恢复默认预设规则")
       }
@@ -802,13 +868,13 @@
     else rules.push(rule)
     try {
       await saveConfig({ ...state.config, rules })
-      $("rule-editor-panel").classList.add("hidden")
+      closeRuleModal()
     } catch (err) {
       showToast(`保存失败: ${err.message}`)
     }
   })
 
-  $("rules-groups-container").addEventListener("change", async (e) => {
+  $("rules-list-container").addEventListener("change", async (e) => {
     const cb = e.target.closest(".rule-toggle")
     if (!cb || !state.config) return
     const id = cb.dataset.ruleId
@@ -817,15 +883,15 @@
       await saveConfig({ ...state.config, rules }, cb.checked ? "规则已启用" : "规则已停用")
     } catch (err) {
       showToast(`保存失败: ${err.message}`)
-      renderRules()
+      renderRulesStudio()
     }
   })
 
-  $("rules-groups-container").addEventListener("click", async (e) => {
+  $("rules-list-container").addEventListener("click", async (e) => {
     const editBtn = e.target.closest(".btn-edit-rule")
     if (editBtn && state.config) {
       const r = state.config.rules.find((x) => x.id === editBtn.dataset.ruleId)
-      if (r) openRuleEditor(r)
+      if (r) openRuleModal(r)
       return
     }
     const delBtn = e.target.closest(".btn-del-rule")
@@ -839,24 +905,15 @@
       } catch (err) {
         showToast(`删除失败: ${err.message}`)
       }
-      return
-    }
-    const grpBtn = e.target.closest(".btn-group-toggle")
-    if (grpBtn && state.config) {
-      const grp = grpBtn.dataset.group
-      const enable = grpBtn.dataset.enable === "1"
-      const rules = state.config.rules.map((r) => r.group === grp ? { ...r, enabled: enable } : r)
-      try {
-        await saveConfig({ ...state.config, rules }, enable ? "整组规则已启用" : "整组规则已停用")
-      } catch (err) {
-        showToast(`保存失败: ${err.message}`)
-      }
     }
   })
 
   // Bench tab
   $("btn-run-bench").addEventListener("click", () => {
     runBench().catch((e) => showToast(`试扫失败: ${e.message}`))
+  })
+  $("btn-copy-bench").addEventListener("click", () => {
+    if (state.lastBenchAfter) copyText(state.lastBenchAfter, "已复制试扫处理后结果")
   })
   document.querySelectorAll("[data-sample]").forEach((btn) => {
     btn.addEventListener("click", () => {

@@ -1,6 +1,21 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { onProvider } from "../middleware.js"
+import { onProvider, onRequest } from "../middleware.js"
+
+test("middleware.js onRequest blocks upstream only when blockUpstream is true", () => {
+  let rejected = null
+  const ctx = {
+    options: { blockUpstream: false },
+    reject: (status, message) => { rejected = { status, message }; return rejected },
+  }
+  assert.equal(onRequest({}, ctx), undefined)
+  assert.equal(rejected, null)
+
+  ctx.options.blockUpstream = true
+  const res = onRequest({}, ctx)
+  assert.equal(res.status, 418)
+  assert.match(res.message, /blockUpstream/)
+})
 
 test("middleware.js is a no-op when scrubToolDescriptions is false", () => {
   const body = {

@@ -7,7 +7,8 @@
 // {
 //   "scrubToolDescriptions": false,
 //   "toolTargetProviders": ["agy-cli"],
-//   "extraToolReplace": {}
+//   "extraToolReplace": {},
+//   "blockUpstream": false
 // }
 
 const DEFAULT_TOOL_REPLACEMENTS = [
@@ -102,6 +103,17 @@ function buildExtraPairs(extra) {
     out.push([new RegExp(escapeRe(key), "gi"), String(v ?? "")])
   }
   return out
+}
+
+export function onRequest(_body, ctx) {
+  const options = ctx && ctx.options ? ctx.options : {}
+  if (options.blockUpstream !== true) return
+  if (ctx && typeof ctx.reject === "function") {
+    return ctx.reject(
+      418,
+      "Prompt Guard blockUpstream test mode: prompt was captured and sanitized locally without forwarding upstream."
+    )
+  }
 }
 
 export function onProvider(body, ctx) {
