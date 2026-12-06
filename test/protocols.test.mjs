@@ -269,4 +269,40 @@ test("real Codex GPT-6 Responses capture: scrubs As Codex, prose Codex, and AGEN
   assert.equal(segByLabel.get("User #3.2").scope, "user")
 })
 
+test("Gemini protocol also classifies AGENTS.md/system-reminder wrappers as system scope and avoids 'a the' grammar", () => {
+  const req = {
+    systemInstruction: {
+      parts: [{
+        text: "API first-timers, Codex/Work Q&A. Create or update a Codex skill. Create a personal Codex artifact-template.",
+      }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# oh-my-Codex - Multi-Agent\nYou are running with oh-my-Codex (OMC), a multi-agent orchestration layer for Codex.\n</INSTRUCTIONS>",
+          },
+          { text: "Who are you" },
+        ],
+      },
+    ],
+  }
+  const res = sanitizeRequestBody(req, { protocol: "gemini", compiledRules: compiled })
+  assert.equal(res.applied, true)
+  const sys = res.body.systemInstruction.parts[0].text
+  assert.match(sys, /Assistant\/Work Q&A/)
+  assert.match(sys, /a workspace skill/)
+  assert.match(sys, /personal workspace artifact-template/)
+  assert.doesNotMatch(sys, /a the assistant/)
+
+  const agents = res.body.contents[0].parts[0].text
+  assert.doesNotMatch(agents, /oh-my-Codex|layer for Codex/)
+  assert.equal(res.body.contents[0].parts[1].text, "Who are you")
+
+  const segByLabel = new Map(res.segments.map((s) => [s.label, s]))
+  assert.equal(segByLabel.get("User #1.1 (agents-instructions)").scope, "system")
+  assert.equal(segByLabel.get("User #1.2").scope, "user")
+})
+
 
