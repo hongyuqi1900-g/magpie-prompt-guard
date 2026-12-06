@@ -1,6 +1,6 @@
 {
   "name": "magpie-prompt-guard",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Magpie plugin for all-client prompt sanitization, tool description scrubbing, and a live input/output diff monitoring console.",
   "type": "module",
   "main": "./index.mjs",
