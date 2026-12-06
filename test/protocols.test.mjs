@@ -106,3 +106,91 @@ test("extractReplySummary normalizes Anthropic, OpenAI Chat, Responses, and Gemi
   assert.equal(chat.thinking, "Think")
   assert.equal(chat.usage.totalTokens, 25)
 })
+
+test("real Claude Code 2.1.331 capture: prunes emptied billing block, treats system role & system-reminder as system scope, and scrubs all boilerplate", () => {
+  const req = {
+    model: "agy-cli/gemini-4-argon-high",
+    stream: true,
+    system: [
+      { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.331.49f; cc_entrypoint=cli;" },
+      { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+      {
+        type: "text",
+        text: [
+          "# Environment",
+          " - The most recent Claude models are the Claude 5 family. Model IDs — Fable 5.2: 'claude-fable-5-2', Opus 5.5: 'claude-opus-5-5'.",
+          " - Claude Code is available as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions.",
+          " - Fast mode for Claude Code gives faster output on this session's model if it supports fast mode, and otherwise switches the session to Claude Opus. It can be toggled with /fast.",
+          "# Context management",
+        ].join("\n"),
+      },
+    ],
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "<system-reminder>\nYou are running with oh-my-claudecode (OMC), a multi-agent orchestration layer for Claude Code.\n</system-reminder>",
+          },
+          {
+            type: "text",
+            text: [
+              "<system-reminder>",
+              "Attribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance):",
+              "- End git commit messages with:",
+              "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+              "- End pull request descriptions with:",
+              "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+              "</system-reminder>",
+            ].join("\n"),
+          },
+          { type: "text", text: "hi" },
+        ],
+      },
+      {
+        role: "system",
+        content: [
+          {
+            type: "text",
+            text: [
+              "**In Claude Code:** Use the `Skill` tool.",
+              "You are powered by the model named Opus 5.5. The exact model ID is claude-opus-5-5. Assistant knowledge cutoff is June 2026.",
+            ].join("\n"),
+          },
+        ],
+      },
+    ],
+  }
+
+  const res = sanitizeRequestBody(req, { protocol: "anthropic", agent: "claude-code", compiledRules: compiled })
+  assert.equal(res.applied, true)
+
+  // Emptied System #1 billing block is pruned from outgoing body.system (prevents 400 empty text block)
+  assert.equal(res.body.system.length, 2)
+  assert.equal(res.body.system[0].text, "You are an interactive AI coding assistant.")
+  assert.doesNotMatch(res.body.system[1].text, /Claude 5 family|claude\.ai\/code|Claude Opus|Claude Code/i)
+  assert.match(res.body.system[1].text, /# Environment/)
+  assert.match(res.body.system[1].text, /# Context management/)
+
+  // User #1.1 & #1.2 (<system-reminder>) treated as system scope and scrubbed
+  const u11 = res.body.messages[0].content[0].text
+  const u12 = res.body.messages[0].content[1].text
+  const u13 = res.body.messages[0].content[2].text
+  assert.doesNotMatch(u11, /oh-my-claudecode|Claude Code/i)
+  assert.doesNotMatch(u12, /Claude Code|noreply@anthropic\.com|claude\.com\/claude-code|Claude Opus/i)
+  assert.equal(u13, "hi")
+
+  // System #2.1 (role === "system" in messages) treated as system scope and scrubbed
+  const s21 = res.body.messages[1].content[0].text
+  assert.doesNotMatch(s21, /Claude Code|Opus 5\.5|claude-opus-5-5/i)
+  assert.match(s21, /In the coding CLI:/)
+
+  // Verify segment scopes reported to UI
+  const segByLabel = new Map(res.segments.map((s) => [s.label, s]))
+  assert.equal(segByLabel.get("User #1.1 (system-reminder)").scope, "system")
+  assert.equal(segByLabel.get("User #1.2 (system-reminder)").scope, "system")
+  assert.equal(segByLabel.get("User #1.3").scope, "user")
+  assert.equal(segByLabel.get("System #2.1").scope, "system")
+})
+
