@@ -1,0 +1,73 @@
+{
+  "name": "magpie-prompt-guard",
+  "version": "0.1.0",
+  "description": "Magpie plugin for all-client prompt sanitization, tool description scrubbing, and a live input/output diff monitoring console.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "hooks.mjs",
+    "middleware.js",
+    "service.mjs",
+    "lib",
+    "page",
+    "app",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "prompt-guard",
+    "privacy",
+    "diff"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hongyuqi1900-g/magpie-prompt-guard.git"
+  },
+  "homepage": "https://github.com/hongyuqi1900-g/magpie-prompt-guard",
+  "scripts": {
+    "start": "node service.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "magpie": {
+    "name": "Prompt Guard",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0iIzBmMTcyYSIvPjxwYXRoIGQ9Ik0zMiAxMEwxNCAxOHYxNGMwIDEyLjMgNy44IDIyLjIgMTggMjYgMTAuMi0zLjggMTgtMTMuNyAxOC0yNlYxOEwzMiAxMHoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4YmRmOCIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTIzIDMybDYgNiAxMi0xMyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMzRkMzlmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPg==",
+    "summary": {
+      "zh": "全客户端提示词清洗与实时输入/输出 Diff 监控控制台：覆盖 Claude Code、Codex、OpenCode、Cursor、Cline/Roo/Kilo、Windsurf/Trae/Kiro/Copilot、Pi/Hermes、DeepSeek Harness/WorkBuddy 等 12 组预设规则，支持热编辑、Dry-Run 仅监控、在线试扫与可选工具描述清洗。",
+      "en": "All-client prompt sanitizer & live input/output diff console for Magpie: 12 built-in harness preset groups, hot-editable rules, dry-run inspection, live SSE stream, test bench, and optional tool-description scrubbing."
+    },
+    "hooks": "./hooks.mjs",
+    "middleware": "./middleware.js",
+    "page": {
+      "title": "Prompt Guard",
+      "titles": {
+        "zh": "提示词边界",
+        "zh-TW": "提示詞邊界"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "keepAlive": true,
+      "service": {
+        "port": 3498,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3498,
+      "gatewayTimeoutMs": 2000,
+      "scrubToolDescriptions": false,
+      "toolTargetProviders": [
+        "agy-cli"
+      ],
+      "extraToolReplace": {}
+    },
+    "permissions": []
+  }
+}

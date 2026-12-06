@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>提示词边界 · Prompt Guard</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">PG</div>
+        <div>
+          <div class="brand-title">提示词边界 <span class="brand-sub">Prompt Guard</span></div>
+          <div class="brand-meta">
+            <span class="sse-dot" id="sse-dot"></span>
+            <span id="sse-label">正在连接实时流…</span>
+            <span class="sep">·</span>
+            <span id="rule-count-label">规则加载中</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button type="button" class="nav-tab active" data-tab="monitor">实时监控</button>
+        <button type="button" class="nav-tab" data-tab="rules">规则管理</button>
+        <button type="button" class="nav-tab" data-tab="bench">在线试扫</button>
+      </nav>
+
+      <div class="mode-switch" role="group" aria-label="运行模式">
+        <button type="button" class="mode-btn" data-mode="enforce" title="实际改写请求并记录 Diff">执行清洗</button>
+        <button type="button" class="mode-btn" data-mode="dry-run" title="仅计算 Diff 并记录，原样放行请求">仅监控</button>
+        <button type="button" class="mode-btn" data-mode="off" title="暂停清洗规则，只记录原始流量">暂停</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- ── TAB 1: REALTIME MONITOR ─────────────────────────────────────────── -->
+    <section id="view-monitor" class="view active">
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">总请求</div>
+          <div class="kpi-val" id="kpi-total">0</div>
+          <div class="kpi-sub" id="kpi-inflight">进行中 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">已改写 / 命中请求</div>
+          <div class="kpi-val accent-emerald" id="kpi-modified">0</div>
+          <div class="kpi-sub" id="kpi-rate">命中率 0%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计替换次数</div>
+          <div class="kpi-val accent-amber" id="kpi-hits">0</div>
+          <div class="kpi-sub" id="kpi-top-rule">暂无命中</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均响应耗时</div>
+          <div class="kpi-val" id="kpi-latency">0 ms</div>
+          <div class="kpi-sub" id="kpi-failed">失败 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计 Token</div>
+          <div class="kpi-val accent-sky" id="kpi-tokens">0</div>
+          <div class="kpi-sub" id="kpi-cache">缓存命中 0</div>
+        </div>
+      </div>
+
+      <div class="monitor-grid">
+        <aside class="trace-pane">
+          <div class="pane-toolbar">
+            <input type="search" id="filter-q" class="input" placeholder="搜索模型、规则、内容…">
+            <div class="toolbar-row">
+              <select id="filter-agent" class="select">
+                <option value="">全部客户端</option>
+              </select>
+              <label class="check-label">
+                <input type="checkbox" id="filter-modified">
+                <span>仅看改写</span>
+              </label>
+              <button type="button" id="btn-clear-traces" class="btn btn-ghost btn-sm">清空</button>
+            </div>
+          </div>
+          <div id="trace-list" class="trace-list">
+            <div class="empty-state">等待客户端请求进入 Magpie 网关…</div>
+          </div>
+        </aside>
+
+        <main class="detail-pane">
+          <div id="detail-empty" class="empty-state large">
+            <div class="empty-title">选择左侧任意一条请求</div>
+            <div class="empty-desc">查看入站原文 vs 实际发往上游的逐词高亮 Diff、规则命中明细，以及模型完整输出与 Token 统计。</div>
+          </div>
+
+          <div id="detail-content" class="detail-content hidden">
+            <div class="detail-header">
+              <div class="detail-title-row">
+                <span class="badge badge-agent" id="det-agent">-</span>
+                <span class="det-model" id="det-model">-</span>
+                <span class="badge" id="det-proto">-</span>
+                <span class="badge" id="det-status">-</span>
+                <span class="badge" id="det-mode">-</span>
+              </div>
+              <div class="detail-meta-row" id="det-meta"></div>
+            </div>
+
+            <div class="subtabs-bar">
+              <div class="subtabs">
+                <button type="button" class="subtab active" data-subtab="diff">正文对照 Diff</button>
+                <button type="button" class="subtab" data-subtab="hits">命中规则明细 <span class="pill" id="det-hits-pill">0</span></button>
+                <button type="button" class="subtab" data-subtab="output">模型输出与元数据</button>
+              </div>
+              <div class="diff-controls" id="diff-controls">
+                <label class="check-label">
+                  <input type="checkbox" id="toggle-only-changed" checked>
+                  <span>仅看改动段</span>
+                </label>
+                <label class="check-label">
+                  <input type="checkbox" id="toggle-compact-lines" checked>
+                  <span>折叠未改行</span>
+                </label>
+                <div class="seg-mini">
+                  <button type="button" class="seg-btn active" data-diffview="split">并排</button>
+                  <button type="button" class="seg-btn" data-diffview="unified">统一</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="subview-diff" class="subview active"></div>
+            <div id="subview-hits" class="subview"></div>
+            <div id="subview-output" class="subview"></div>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ── TAB 2: RULES MANAGER ────────────────────────────────────────────── -->
+    <section id="view-rules" class="view">
+      <div class="rules-topbar">
+        <div class="rules-topbar-left">
+          <input type="search" id="rules-search" class="input" placeholder="筛选规则名称或匹配模式…">
+          <select id="rules-group-filter" class="select">
+            <option value="">全部 12 组客户端</option>
+          </select>
+        </div>
+        <div class="rules-topbar-right">
+          <button type="button" id="btn-new-rule" class="btn btn-primary">+ 新建自定义规则</button>
+          <button type="button" id="btn-reset-rules" class="btn btn-ghost">恢复默认预设</button>
+        </div>
+      </div>
+
+      <div class="notice-banner">
+        <strong>说明：</strong>规则保存后立即热生效，持久化在容器 <code>/config/magpie/prompt-guard/rules.json</code>。如需同时清洗 <code>tools[].description</code> 中的各客户端品牌词，可在 Magpie <strong>插件 → Prompt Guard → 选项</strong> 中将 <code>scrubToolDescriptions</code> 设为 <code>true</code>。
+      </div>
+
+      <div id="rule-editor-panel" class="editor-card hidden">
+        <div class="editor-head">
+          <h3 id="editor-title">新建规则</h3>
+          <button type="button" id="btn-close-editor" class="btn btn-ghost btn-sm">取消</button>
+        </div>
+        <form id="rule-form" class="rule-form">
+          <input type="hidden" id="rf-id">
+          <div class="form-grid">
+            <label class="field">
+              <span>规则名称</span>
+              <input type="text" id="rf-name" class="input" required placeholder="例如：替换自定义项目代号">
+            </label>
+            <label class="field">
+              <span>所属分组</span>
+              <select id="rf-group" class="select"></select>
+            </label>
+            <label class="field">
+              <span>匹配模式</span>
+              <select id="rf-mode" class="select">
+                <option value="phrase">短语（自动容错换行与零宽字符）</option>
+                <option value="literal">精确字面量</option>
+                <option value="regex">正则表达式 (支持 $1 捕获组)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>正则标志 (Flags)</span>
+              <input type="text" id="rf-flags" class="input" value="gi" placeholder="gi">
+            </label>
+          </div>
+          <label class="field">
+            <span>匹配内容 (Pattern)</span>
+            <textarea id="rf-pattern" class="textarea mono" rows="2" required placeholder="要匹配的关键词、短语或正则表达式"></textarea>
+          </label>
+          <label class="field">
+            <span>替换为 (Replacement，留空表示删除)</span>
+            <textarea id="rf-replacement" class="textarea mono" rows="2" placeholder="替换后的文本"></textarea>
+          </label>
+          <div class="form-grid">
+            <div class="field">
+              <span>生效作用域 (Scopes)</span>
+              <div class="checkbox-row">
+                <label class="check-label"><input type="checkbox" name="rf-scope" value="system" checked><span>system</span></label>
+                <label class="check-label"><input type="checkbox" name="rf-scope" value="user"><span>user</span></label>
+                <label class="check-label"><input type="checkbox" name="rf-scope" value="assistant"><span>assistant</span></label>
+                <label class="check-label"><input type="checkbox" name="rf-scope" value="tool_result"><span>tool_result</span></label>
+              </div>
+            </div>
+            <label class="field">
+              <span>限定客户端（可选，逗号分隔，留空表示全部）</span>
+              <input type="text" id="rf-agents" class="input" placeholder="claude-code, opencode">
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="check-label"><input type="checkbox" id="rf-preserve-code" checked><span>保护代码块与 URL（不改 ``` / `code` / https://）</span></label>
+            <label class="check-label"><input type="checkbox" id="rf-ignore-invisible" checked><span>忽略隐形/零宽字符</span></label>
+            <label class="check-label"><input type="checkbox" id="rf-enabled" checked><span>启用此规则</span></label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">保存规则</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="rules-groups-container" class="rules-groups"></div>
+    </section>
+
+    <!-- ── TAB 3: TEST BENCH ───────────────────────────────────────────────── -->
+    <section id="view-bench" class="view">
+      <div class="bench-toolbar">
+        <div class="bench-controls">
+          <select id="bench-scope" class="select">
+            <option value="system">作用域：system</option>
+            <option value="user">作用域：user</option>
+            <option value="assistant">作用域：assistant</option>
+            <option value="tool_result">作用域：tool_result</option>
+          </select>
+          <input type="text" id="bench-agent" class="input input-sm" placeholder="模拟客户端 (可选，如 claude-code)">
+          <button type="button" id="btn-run-bench" class="btn btn-primary">运行试扫</button>
+        </div>
+        <div class="bench-samples">
+          <span class="muted">快速填入样例：</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-sample="claude">Claude Code</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-sample="codex">Codex CLI</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-sample="multi">多客户端混合</button>
+        </div>
+      </div>
+
+      <div class="bench-grid">
+        <div class="bench-input-card">
+          <div class="card-title">输入待测试提示词（支持任意文本，不会写入监控日志）</div>
+          <textarea id="bench-input" class="textarea mono bench-ta" placeholder="在此粘贴系统提示词或消息内容…"></textarea>
+        </div>
+        <div class="bench-result-card">
+          <div class="card-title">
+            <span>试扫结果与 Diff 预览</span>
+            <span id="bench-summary" class="muted"></span>
+          </div>
+          <div id="bench-hits" class="bench-hits"></div>
+          <div id="bench-diff" class="bench-diff">
+            <div class="empty-state">点击「运行试扫」查看命中规则与改写前后对比</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>
