@@ -163,7 +163,8 @@
     $("kpi-failed").textContent = `断开/失败 ${s.failed}`
     $("kpi-tokens").textContent = fmtNum(s.tokens?.totalTokens || 0)
     $("kpi-cache").textContent = `缓存 ${fmtNum(s.tokens?.cacheReadTokens || 0)}`
-    $("rule-count-label").textContent = `已启用 ${s.activeRules} / ${s.totalRules} 条规则`
+    const ver = s.pluginVersion ? `v${s.pluginVersion} · ` : ""
+    $("rule-count-label").textContent = `${ver}已启用 ${s.activeRules} / ${s.totalRules} 条规则`
 
     const activeMode = !s.enabled ? "off" : s.mode
     document.querySelectorAll(".mode-btn").forEach((b) => {

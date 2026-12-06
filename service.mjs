@@ -12,6 +12,7 @@ import { RULE_GROUPS, applyRulesToText, compileRules } from "./lib/rules.mjs"
 import { sanitizeRequestBody } from "./lib/protocols.mjs"
 import { computeLineDiff } from "./lib/diff.mjs"
 import { formatTraceMarkdown } from "./lib/export.mjs"
+import { PLUGIN_VERSION } from "./lib/version.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const APP_DIR = join(HERE, "app")
@@ -90,7 +91,7 @@ export function createHandler(options = {}) {
       // Health check (unauthenticated loopback probe)
       if (url.pathname === "/api/health" && req.method === "GET") {
         applyCors(req, res)
-        return json(res, 200, { ok: true, service: "prompt-guard", version: "0.1.0" })
+        return json(res, 200, { ok: true, service: "prompt-guard", version: PLUGIN_VERSION })
       }
 
       // All other /api/* routes require per-process token
@@ -103,7 +104,7 @@ export function createHandler(options = {}) {
         // GET /api/summary
         if (url.pathname === "/api/summary" && req.method === "GET") {
           const summary = await store.getSummary()
-          return json(res, 200, summary)
+          return json(res, 200, { ...summary, pluginVersion: PLUGIN_VERSION })
         }
 
         // GET /api/traces

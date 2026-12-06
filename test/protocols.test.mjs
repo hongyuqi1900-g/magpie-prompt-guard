@@ -194,3 +194,79 @@ test("real Claude Code 2.1.331 capture: prunes emptied billing block, treats sys
   assert.equal(segByLabel.get("System #2.1").scope, "system")
 })
 
+test("real Codex GPT-6 Responses capture: scrubs As Codex, prose Codex, and AGENTS.md OMC while preserving paths/$CODEX_HOME/tool IDs", () => {
+  const req = {
+    model: "gpt-6.2-sol",
+    stream: true,
+    tools: [
+      { type: "function", name: "exec_command" },
+      { type: "web_search" },
+      { type: "namespace", name: "mcp__codex_tui", tools: [{ type: "function", name: "show_diff" }] },
+    ],
+    input: [
+      {
+        role: "developer",
+        content: [
+          {
+            type: "input_text",
+            text: "You are Codex, an agent based on GPT-6.\n\n# Personality\n\nAs Codex, you are a curious collaborator.\nNever repurpose `$CODEX_HOME`.",
+          },
+        ],
+      },
+      {
+        role: "developer",
+        content: [
+          {
+            type: "input_text",
+            text: [
+              "- `r0` = `/Users/nanako/.codex/skills`",
+              "- imagegen: Use when Codex should create an image.",
+              "- skill-installer: Install Codex skills into $CODEX_HOME/skills.",
+              "- codex-app-tools:desktop-review: In Codex desktop, format inline code review comments.",
+              "- mcp__codex_tui",
+            ].join("\n"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# oh-my-Codex - Intelligent Multi-Agent Orchestration\nYou are running with oh-my-Codex (OMC), a multi-agent orchestration layer for Codex.\nDirect writes OK for: `~/.Codex/**`.\n</INSTRUCTIONS>",
+          },
+          { type: "input_text", text: "1" },
+        ],
+      },
+    ],
+  }
+
+  const res = sanitizeRequestBody(req, { protocol: "responses", agent: "codex", compiledRules: compiled })
+  assert.equal(res.applied, true)
+  assert.deepEqual(res.toolNames, ["exec_command", "[web_search]", "mcp__codex_tui", "show_diff"])
+
+  const dev1 = res.body.input[0].content[0].text
+  assert.doesNotMatch(dev1, /You are Codex|As Codex/)
+  assert.match(dev1, /As a collaborator, you are/)
+  assert.match(dev1, /`\$CODEX_HOME`/)
+
+  const dev2 = res.body.input[1].content[0].text
+  assert.match(dev2, /\/Users\/nanako\/\.codex\/skills/)
+  assert.match(dev2, /\$CODEX_HOME\/skills/)
+  assert.match(dev2, /codex-app-tools:desktop-review/)
+  assert.match(dev2, /mcp__codex_tui/)
+  assert.match(dev2, /Use when the assistant should create/)
+  assert.match(dev2, /In the desktop workspace, format/)
+
+  const agentsBlk = res.body.input[2].content[0].text
+  const humanTurn = res.body.input[2].content[1].text
+  assert.doesNotMatch(agentsBlk, /oh-my-Codex|layer for Codex/)
+  assert.match(agentsBlk, /`~\/\.Codex\/\*\*`/)
+  assert.equal(humanTurn, "1")
+
+  const segByLabel = new Map(res.segments.map((s) => [s.label, s]))
+  assert.equal(segByLabel.get("User #3.1 (agents-instructions)").scope, "system")
+  assert.equal(segByLabel.get("User #3.2").scope, "user")
+})
+
+

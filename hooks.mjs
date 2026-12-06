@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto"
 import { getStore } from "./lib/store.mjs"
 import { extractReplySummary, sanitizeRequestBody } from "./lib/protocols.mjs"
+import { PLUGIN_VERSION } from "./lib/version.mjs"
 
 // Leave comfortable headroom below Magpie's 32 MiB single-line RPC wire cap.
 const MAX_REWRITTEN_WIRE_BYTES = 28 * 1024 * 1024
@@ -60,6 +61,7 @@ export async function onRequest(body, ctx) {
 
     store.recordStart({
       id,
+      pluginVersion: PLUGIN_VERSION,
       startedAt,
       status: "in_flight",
       mode: effectiveMode,
