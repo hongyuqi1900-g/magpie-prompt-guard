@@ -11,6 +11,7 @@ import { getStore } from "./lib/store.mjs"
 import { RULE_GROUPS, applyRulesToText, compileRules } from "./lib/rules.mjs"
 import { sanitizeRequestBody } from "./lib/protocols.mjs"
 import { computeLineDiff } from "./lib/diff.mjs"
+import { formatTraceMarkdown } from "./lib/export.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const APP_DIR = join(HERE, "app")
@@ -134,7 +135,8 @@ export function createHandler(options = {}) {
             ...seg,
             diff: computeLineDiff(seg.before, seg.after),
           }))
-          return json(res, 200, { trace: { ...trace, segments } })
+          const enriched = { ...trace, segments }
+          return json(res, 200, { trace: { ...enriched, auditMarkdown: formatTraceMarkdown(enriched) } })
         }
 
         // GET /api/stream (SSE real-time push)

@@ -111,12 +111,18 @@
 
           <div id="detail-content" class="detail-content hidden">
             <div class="detail-header">
-              <div class="detail-title-row">
-                <span class="badge badge-agent" id="det-agent">-</span>
-                <span class="det-model" id="det-model">-</span>
-                <span class="badge" id="det-proto">-</span>
-                <span class="badge" id="det-status">-</span>
-                <span class="badge" id="det-mode">-</span>
+              <div class="detail-header-top">
+                <div class="detail-title-row">
+                  <span class="badge badge-agent" id="det-agent">-</span>
+                  <span class="det-model" id="det-model">-</span>
+                  <span class="badge" id="det-proto">-</span>
+                  <span class="badge" id="det-status">-</span>
+                  <span class="badge" id="det-mode">-</span>
+                </div>
+                <div class="detail-export-actions">
+                  <button type="button" id="btn-copy-ai" class="btn btn-primary btn-xs" title="复制结构化 Markdown 审计报告（含元信息、命中表、Unified Diff 与最终出站全文，可直接发给 AI 分析）">复制 AI 审计报告</button>
+                  <button type="button" id="btn-copy-json" class="btn btn-ghost btn-xs" title="复制完整原始 JSON（含原文与处理后全文）">复制 JSON</button>
+                </div>
               </div>
               <div class="detail-meta-row" id="det-meta"></div>
             </div>

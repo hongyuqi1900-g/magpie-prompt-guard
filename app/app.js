@@ -331,6 +331,7 @@
       u && u.totalTokens ? `Token: in ${fmtNum(u.inputTokens)} / out ${fmtNum(u.outputTokens)} / cache ${fmtNum(u.cacheReadTokens)}` : "",
       t.origin ? `来源: ${t.origin}` : "",
       t.cwd ? `目录: ${t.cwd}` : "",
+      t.toolNames?.length ? `工具声明: ${t.toolNames.length} 个` : "",
       t.skippedReason ? `跳过原因: ${t.skippedReason}` : "",
     ].filter(Boolean)
     $("det-meta").innerHTML = meta.map((m) => `<span>${esc(m)}</span>`).join("")
@@ -446,6 +447,7 @@
           <div class="kv-box"><div class="kv-k">Kind</div><div class="kv-v">${esc(t.kind || "main")}</div></div>
           <div class="kv-box"><div class="kv-k">Working Dir</div><div class="kv-v">${esc(t.cwd || "-")}</div></div>
         </div>
+        ${t.toolNames?.length ? `<div style="margin-top:10px"><div class="kv-k" style="margin-bottom:6px">客户端声明的工具 (${t.toolNames.length})</div><div style="display:flex;flex-wrap:wrap;gap:5px">${t.toolNames.map((n) => `<span class="badge mono">${esc(n)}</span>`).join("")}</div></div>` : ""}
       </div>
     `)
     $("subview-output").innerHTML = parts.join("")
@@ -733,6 +735,25 @@
   $("toggle-compact-lines").addEventListener("change", (e) => {
     state.compactLines = e.target.checked
     renderTraceDetail()
+  })
+
+  $("btn-copy-ai").addEventListener("click", () => {
+    const t = state.selectedTrace
+    if (!t || !t.auditMarkdown) {
+      showToast("当前没有可复制的请求记录")
+      return
+    }
+    copyText(t.auditMarkdown, "已复制 AI 审计报告（Markdown 格式，可直接粘贴分析）")
+  })
+
+  $("btn-copy-json").addEventListener("click", () => {
+    const t = state.selectedTrace
+    if (!t) {
+      showToast("当前没有可复制的请求记录")
+      return
+    }
+    const { auditMarkdown, ...raw } = t
+    copyText(JSON.stringify(raw, null, 2), "已复制完整请求 JSON")
   })
 
   $("subview-diff").addEventListener("click", (e) => {

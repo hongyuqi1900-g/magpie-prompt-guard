@@ -74,7 +74,8 @@ test("service.mjs enforces token/origin guards, serves HTML+CSP, updates rules, 
     const ctx = { protocol: "anthropic", agent: "claude-code", model: "agy-cli/gemini-4", options: { dataDir: dir }, state: {} }
     const next = await onRequest({
       model: "agy-cli/gemini-4",
-      system: "You are OpenCode, the best coding agent on the planet.",
+      tools: [{ name: "Bash", description: "Run shell" }, { name: "Read", description: "Read file" }],
+      system: "You are OpenCode, the best coding agent on the planet.\n```js\nconsole.log(1)\n```",
       messages: [{ role: "user", content: "hi" }],
     }, ctx)
     await readUntil("event: trace:start")
@@ -83,7 +84,7 @@ test("service.mjs enforces token/origin guards, serves HTML+CSP, updates rules, 
     await readUntil("event: trace:done")
     ac.abort()
 
-    // 6. Inspect trace detail endpoint (includes computed diff + output)
+    // 6. Inspect trace detail endpoint (includes computed diff, output, toolNames, and AI audit Markdown)
     const tracesRes = await fetch(`${base}/api/traces?k=${token}`)
     const { traces } = await tracesRes.json()
     assert.equal(traces.length, 1)
@@ -91,6 +92,12 @@ test("service.mjs enforces token/origin guards, serves HTML+CSP, updates rules, 
     const { trace } = await detailRes.json()
     assert.equal(trace.output.text, "hello back")
     assert.equal(trace.segments[0].diff.changed, true)
+    assert.deepEqual(trace.toolNames, ["Bash", "Read"])
+    assert.match(trace.auditMarkdown, /# Prompt Guard Request Audit/)
+    assert.match(trace.auditMarkdown, /Declared Tools \(2\).*`Bash`.*`Read`/)
+    assert.match(trace.auditMarkdown, /## Rule Hits/)
+    assert.match(trace.auditMarkdown, /````text/) // dynamic 4-backtick fence because body contains ```js
+    assert.match(trace.auditMarkdown, /hello back/)
 
     // 7. Save custom rule & clear traces
     const rulesRes = await fetch(`${base}/api/rules?k=${token}`)

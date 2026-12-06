@@ -80,6 +80,7 @@ export async function onRequest(body, ctx) {
       totalHits: res.totalHits,
       ruleHits: res.ruleHits,
       segments: res.segments,
+      toolNames: res.toolNames || [],
       output: null,
     })
 
