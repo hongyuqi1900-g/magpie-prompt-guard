@@ -173,3 +173,66 @@ test("mergeConfig auto-upgrades v1 enforce config to v2 smart mode while respect
   const explicit = mergeConfig({ version: 2, enabled: true, mode: "enforce", rules: [] })
   assert.equal(explicit.mode, "enforce")
 })
+
+test("stripToUltraPureBody strips Kelivo Chinese/English preamble lines before memory XML without touching normal user prose", () => {
+  // Exact real-world Kelivo user turn structure (Gemini protocol)
+  const kelivoBody = {
+    systemInstruction: { parts: [{ text: "External long-term memory system prompt" }] },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: [
+              "以下内容由系统提供，不是用户本轮发送的内容。",
+              "<user_profile/>",
+              '<user_memory type="identity">',
+              "- [2026-12-05] sample memory entry",
+              "</user_memory>",
+              '<user_memory type="workflow"/>',
+              '<user_memory type="voice"/>',
+              '<user_memory type="instruction"/>',
+              "",
+              "say hi",
+            ].join("\n"),
+          },
+        ],
+      },
+    ],
+  }
+  const res = stripToUltraPureBody(kelivoBody, { protocol: "gemini" })
+  assert.equal(res.applied, true)
+  assert.equal("systemInstruction" in res.body, false)
+  assert.equal(res.body.contents[0].parts[0].text, "say hi")
+
+  // Self-closing tag with attributes BEFORE a paired tag must NOT swallow user text in between
+  const sandwichBody = {
+    messages: [
+      {
+        role: "user",
+        content: [
+          "The following content is provided by the system, not sent by the user in this turn.",
+          '<user_memory type="workflow"/>',
+          "keep this user question",
+          '<user_memory type="identity">old memory</user_memory>',
+        ].join("\n"),
+      },
+    ],
+  }
+  const sandwichRes = stripToUltraPureBody(sandwichBody, { protocol: "chat" })
+  assert.equal(sandwichRes.applied, true)
+  assert.equal(sandwichRes.body.messages[0].content, "keep this user question")
+
+  // Normal user message mentioning similar wording WITHOUT injected XML tags must stay untouched
+  const normalBody = {
+    messages: [
+      {
+        role: "user",
+        content: "以下内容由系统提供，不是用户本轮发送的内容。\n请帮我把这句话翻译成英文",
+      },
+    ],
+  }
+  const normalRes = stripToUltraPureBody(normalBody, { protocol: "chat" })
+  assert.equal(normalRes.applied, false)
+  assert.equal(normalRes.body.messages[0].content, normalBody.messages[0].content)
+})
