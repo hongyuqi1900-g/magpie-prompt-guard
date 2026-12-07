@@ -35,9 +35,10 @@
       </nav>
 
       <div class="mode-switch" role="group" aria-label="运行模式">
-        <button type="button" class="mode-btn" data-mode="enforce" title="实际改写请求并记录原文与处理后 Diff">执行清洗</button>
-        <button type="button" class="mode-btn" data-mode="dry-run" title="仅计算 Diff 并记录，原样放行请求">仅监控</button>
-        <button type="button" class="mode-btn" data-mode="off" title="暂停清洗规则，只记录原始流量">暂停</button>
+        <button type="button" class="mode-btn" data-mode="smart" title="智能分流：白名单编程客户端走规则清洗，其余客户端全部开启超纯净模式">智能分流</button>
+        <button type="button" class="mode-btn" data-mode="enforce" title="全部客户端均执行规则清洗">全量清洗</button>
+        <button type="button" class="mode-btn" data-mode="dry-run" title="仅模拟记录 Diff，原样放行请求">仅监控</button>
+        <button type="button" class="mode-btn" data-mode="off" title="暂停处理，只记录原始流量">暂停</button>
       </div>
     </header>
 
@@ -163,6 +164,18 @@
     <section id="view-rules" class="view">
       <div class="rules-layout">
         <aside class="rules-sidebar">
+          <div class="allowlist-box">
+            <div class="allowlist-head">
+              <span class="sidebar-title">智能分流白名单</span>
+              <span class="badge badge-pure">其余超纯净</span>
+            </div>
+            <div class="allowlist-desc">勾选的客户端保留系统提示词并走规则清洗；其余客户端自动清空外部系统提示词。</div>
+            <div id="allowlist-checks" class="allowlist-checks"></div>
+            <label class="check-label allowlist-xml">
+              <input type="checkbox" id="toggle-strip-user-xml" checked>
+              <span>同时剥离用户轮次注入的记忆 XML</span>
+            </label>
+          </div>
           <div class="sidebar-head">
             <span class="sidebar-title">客户端分组</span>
             <button type="button" id="btn-reset-rules" class="btn btn-ghost btn-xs">恢复默认</button>
@@ -214,6 +227,7 @@
           <span class="muted">快速样例：</span>
           <button type="button" class="btn btn-ghost btn-sm" data-sample="claude">Claude Code</button>
           <button type="button" class="btn btn-ghost btn-sm" data-sample="codex">Codex CLI</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-sample="other">其他客户端 (超纯净)</button>
           <button type="button" class="btn btn-ghost btn-sm" data-sample="multi">多客户端混合</button>
         </div>
       </div>

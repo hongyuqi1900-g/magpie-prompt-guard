@@ -20,6 +20,8 @@
   --rose-bg: rgba(244, 63, 94, 0.14);
   --blue: #60a5fa;
   --blue-bg: rgba(96, 165, 250, 0.14);
+  --purple: #c084fc;
+  --purple-bg: rgba(192, 132, 252, 0.15);
   --del-line: rgba(244, 63, 94, 0.11);
   --del-word: rgba(244, 63, 94, 0.34);
   --add-line: rgba(34, 197, 94, 0.11);
@@ -49,6 +51,8 @@ html[data-theme="light"] {
   --rose-bg: rgba(225, 29, 72, 0.11);
   --blue: #2563eb;
   --blue-bg: rgba(37, 99, 235, 0.11);
+  --purple: #7c3aed;
+  --purple-bg: rgba(124, 58, 237, 0.11);
   --del-line: rgba(225, 29, 72, 0.08);
   --del-word: rgba(225, 29, 72, 0.22);
   --add-line: rgba(22, 163, 74, 0.08);
@@ -146,6 +150,7 @@ html, body {
 }
 .nav-tab:hover, .mode-btn:hover { color: var(--fg); }
 .nav-tab.active { background: var(--bg-card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+.mode-btn.active[data-mode="smart"] { background: var(--purple-bg); color: var(--purple); }
 .mode-btn.active[data-mode="enforce"] { background: var(--green-bg); color: var(--green); }
 .mode-btn.active[data-mode="dry-run"] { background: var(--blue-bg); color: var(--blue); }
 .mode-btn.active[data-mode="off"] { background: var(--rose-bg); color: var(--rose); }
@@ -450,6 +455,17 @@ html, body {
   background: var(--bg-elev);
   min-height: 0;
 }
+.allowlist-box {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-inset);
+  flex-shrink: 0;
+}
+.allowlist-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+.allowlist-desc { font-size: 11px; color: var(--fg-dim); line-height: 1.45; margin-bottom: 8px; }
+.allowlist-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-bottom: 8px; }
+.allowlist-xml { font-size: 11px; color: var(--fg-muted); padding-top: 6px; border-top: 1px solid var(--border); width: 100%; }
+
 .sidebar-head {
   display: flex;
   align-items: center;
@@ -683,6 +699,7 @@ html, body {
 .badge-mod { background: var(--amber-bg); color: var(--amber); }
 .badge-ok { background: var(--green-bg); color: var(--green); }
 .badge-dry { background: var(--blue-bg); color: var(--blue); }
+.badge-pure { background: var(--purple-bg); color: var(--purple); }
 .badge-err { background: var(--rose-bg); color: var(--rose); }
 
 .input, .select, .textarea {

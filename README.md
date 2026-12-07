@@ -4,6 +4,9 @@
 
 ## 核心能力
 
+- **智能分流模式（`smart`，默认开启）**：
+  - **四大编程客户端白名单**（`Claude Code`、`Codex`、`Antigravity (agy)`、`Gemini CLI` — 支持 Header 与正文/工具双层指纹识别，经代理 `Go-http-client` 转发同样准确命中）：保留完整系统指令与工具链，走精细规则清洗。
+  - **其他所有客户端**（Kelivo、Cherry Studio、ChatBox、Open WebUI、未知套壳/记忆插件等）：自动开启**超纯净模式（Ultra-Pure）**——剥离全部外部 `system` / `developer` / `systemInstruction` / `instructions` 及用户轮次注入的记忆 XML 块，只保留人类与模型的真实多轮对话交给原生 `agy` 打包，彻底规避第三方客户端固定模板触发上游拒绝。
 - **12 组全客户端内置规则**（按组一键开关、逐条可编辑、热生效）：
   - `claude-code`：Claude Code / Claude Desktop / Claude Agent SDK（删 `x-anthropic-billing-header`、身份句与残留品牌词）
   - `codex`：OpenAI Codex CLI / Codex Desktop（GPT-5 / GPT-6 / `AGENTS.md` / Desktop 语境）

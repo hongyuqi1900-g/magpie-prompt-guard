@@ -1,12 +1,22 @@
 // Magpie asynchronous gateway hook (runs in Bun plugin host alongside index.mjs).
-// - onRequest: rewrites prompts across all protocols according to live rules
-//   without ever touching model, stream, tools, or tool_choice (Magpie rollback guard).
-// - onResponse: best-effort observer capturing full model reply, thinking, tool calls,
-//   token usage, and end-to-end latency.
+// Smart routing (default):
+//   - Whitelisted coding clients (claude-code, codex, antigravity, gemini-cli)
+//     -> rule-based prompt sanitization preserving full coding capabilities
+//   - All other clients (Kelivo, Cherry Studio, ChatBox, unknown chat apps...)
+//     -> Ultra-Pure Mode: strips all external system prompts & injected memory XML,
+//        leaving only clean user <-> assistant turns for native agy packaging.
+// Strictly never mutates model, stream, tools, or tool_choice (Magpie rollback guard).
 
 import { randomUUID } from "node:crypto"
 import { getStore } from "./lib/store.mjs"
-import { extractReplySummary, sanitizeRequestBody } from "./lib/protocols.mjs"
+import { DEFAULT_SANITIZE_ALLOWLIST } from "./lib/clients.mjs"
+import {
+  detectClientFamily,
+  extractReplySummary,
+  extractToolNames,
+  sanitizeRequestBody,
+  stripToUltraPureBody,
+} from "./lib/protocols.mjs"
 import { PLUGIN_VERSION } from "./lib/version.mjs"
 
 // Leave comfortable headroom below Magpie's 32 MiB single-line RPC wire cap.
@@ -21,17 +31,49 @@ export async function onRequest(body, ctx) {
     const startedAt = Date.now()
     const id = randomUUID()
     const agent = String(ctx?.caller?.agent || ctx?.agent || "unknown")
-    const effectiveMode = !config.enabled ? "off" : config.mode
-    const activeRules = config.enabled ? compiledRules : []
-    const dryRun = effectiveMode !== "enforce"
-
-    const res = sanitizeRequestBody(body, {
-      protocol: ctx?.protocol || "",
+    const rawToolNames = extractToolNames(body)
+    const detected = detectClientFamily(body, {
       agent,
-      compiledRules: activeRules,
-      dryRun,
-      maxSegmentChars: config.maxTraceBodyChars || 120000,
+      caller: ctx?.caller || null,
+      toolNames: rawToolNames,
     })
+
+    const effectiveMode = !config.enabled ? "off" : (config.mode || "smart")
+    const allowSet = new Set(
+      Array.isArray(config.sanitizeAllowlist) ? config.sanitizeAllowlist : DEFAULT_SANITIZE_ALLOWLIST
+    )
+    const isAllowlisted = allowSet.has(detected.family)
+    const dryRun = effectiveMode === "dry-run" || effectiveMode === "off"
+
+    let routeAction = "sanitize"
+    if (effectiveMode === "off") {
+      routeAction = "off"
+    } else if (effectiveMode === "ultra-pure") {
+      routeAction = "ultra-pure"
+    } else if (effectiveMode === "enforce") {
+      routeAction = "sanitize"
+    } else {
+      // "smart" or "dry-run" (dry-run previews smart routing decisions without mutating)
+      routeAction = isAllowlisted ? "sanitize" : "ultra-pure"
+    }
+
+    let res
+    if (routeAction === "ultra-pure") {
+      res = stripToUltraPureBody(body, {
+        protocol: ctx?.protocol || "",
+        stripUserXml: config.ultraPureStripUserXml !== false,
+        dryRun,
+        maxSegmentChars: config.maxTraceBodyChars || 120000,
+      })
+    } else {
+      res = sanitizeRequestBody(body, {
+        protocol: ctx?.protocol || "",
+        agent: detected.family !== "other" ? detected.family : agent,
+        compiledRules: effectiveMode === "off" ? [] : compiledRules,
+        dryRun,
+        maxSegmentChars: config.maxTraceBodyChars || 120000,
+      })
+    }
 
     let applied = res.applied
     let skippedReason = ""
@@ -65,6 +107,9 @@ export async function onRequest(body, ctx) {
       startedAt,
       status: "in_flight",
       mode: effectiveMode,
+      routeAction,
+      clientFamily: detected.family,
+      clientSource: detected.source,
       protocol: res.protocol,
       model: String(ctx?.model || body.model || ""),
       agent,

@@ -9,7 +9,8 @@ import { dirname, join, normalize, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { getStore } from "./lib/store.mjs"
 import { RULE_GROUPS, applyRulesToText, compileRules } from "./lib/rules.mjs"
-import { sanitizeRequestBody } from "./lib/protocols.mjs"
+import { ALLOWLIST_CLIENTS, DEFAULT_SANITIZE_ALLOWLIST } from "./lib/clients.mjs"
+import { detectClientFamily, sanitizeRequestBody, stripToUltraPureBody } from "./lib/protocols.mjs"
 import { computeLineDiff } from "./lib/diff.mjs"
 import { formatTraceMarkdown } from "./lib/export.mjs"
 import { PLUGIN_VERSION } from "./lib/version.mjs"
@@ -169,20 +170,20 @@ export function createHandler(options = {}) {
         // GET /api/rules
         if (url.pathname === "/api/rules" && req.method === "GET") {
           const { config } = await store.getConfig()
-          return json(res, 200, { config, groups: RULE_GROUPS })
+          return json(res, 200, { config, groups: RULE_GROUPS, allowlistClients: ALLOWLIST_CLIENTS })
         }
 
         // POST /api/rules
         if (url.pathname === "/api/rules" && req.method === "POST") {
           const payload = await readJsonBody(req)
           const saved = await store.saveConfig(payload)
-          return json(res, 200, { config: saved, groups: RULE_GROUPS })
+          return json(res, 200, { config: saved, groups: RULE_GROUPS, allowlistClients: ALLOWLIST_CLIENTS })
         }
 
         // POST /api/rules/reset
         if (url.pathname === "/api/rules/reset" && req.method === "POST") {
           const saved = await store.resetConfig()
-          return json(res, 200, { config: saved, groups: RULE_GROUPS })
+          return json(res, 200, { config: saved, groups: RULE_GROUPS, allowlistClients: ALLOWLIST_CLIENTS })
         }
 
         // POST /api/test (live sandbox test bench)
@@ -190,20 +191,34 @@ export function createHandler(options = {}) {
           const payload = await readJsonBody(req)
           const { config, compiledRules } = await store.getConfig()
           const customRules = Array.isArray(payload.rules) ? compileRules(payload.rules) : compiledRules
+          const allowSet = new Set(Array.isArray(config.sanitizeAllowlist) ? config.sanitizeAllowlist : DEFAULT_SANITIZE_ALLOWLIST)
 
           if (payload.body && typeof payload.body === "object") {
-            const resBody = sanitizeRequestBody(payload.body, {
-              protocol: String(payload.protocol || ""),
-              agent: String(payload.agent || ""),
-              compiledRules: customRules,
-              dryRun: false,
-              maxSegmentChars: config.maxTraceBodyChars || 120000,
-            })
+            const detected = detectClientFamily(payload.body, { agent: String(payload.agent || "") })
+            const useUltraPure = payload.forceAction === "ultra-pure" ||
+              (payload.forceAction !== "sanitize" && config.mode === "smart" && !allowSet.has(detected.family)) ||
+              config.mode === "ultra-pure"
+            const resBody = useUltraPure
+              ? stripToUltraPureBody(payload.body, {
+                  protocol: String(payload.protocol || ""),
+                  stripUserXml: config.ultraPureStripUserXml !== false,
+                  dryRun: false,
+                  maxSegmentChars: config.maxTraceBodyChars || 120000,
+                })
+              : sanitizeRequestBody(payload.body, {
+                  protocol: String(payload.protocol || ""),
+                  agent: String(payload.agent || ""),
+                  compiledRules: customRules,
+                  dryRun: false,
+                  maxSegmentChars: config.maxTraceBodyChars || 120000,
+                })
             const segments = resBody.segments.map((s) => ({
               ...s,
               diff: computeLineDiff(s.before, s.after),
             }))
             return json(res, 200, {
+              clientFamily: detected.family,
+              routeAction: useUltraPure ? "ultra-pure" : "sanitize",
               changed: resBody.changed,
               totalHits: resBody.totalHits,
               ruleHits: resBody.ruleHits,
@@ -214,10 +229,39 @@ export function createHandler(options = {}) {
           const input = String(payload.text ?? "")
           const scope = String(payload.scope || "system")
           const agent = String(payload.agent || "")
+          const mockBody = scope === "system"
+            ? { system: input, messages: [{ role: "user", content: "hi" }] }
+            : { messages: [{ role: "user", content: input }] }
+          const detected = detectClientFamily(mockBody, { agent })
+          const useUltraPure = payload.forceAction === "ultra-pure" ||
+            (payload.forceAction !== "sanitize" && (config.mode === "ultra-pure" || (config.mode === "smart" && !allowSet.has(detected.family))))
+
+          if (useUltraPure) {
+            const stripped = stripToUltraPureBody(mockBody, {
+              protocol: "anthropic",
+              stripUserXml: config.ultraPureStripUserXml !== false,
+              dryRun: false,
+            })
+            const seg = stripped.segments[0] || { before: input, after: input, changed: false, hits: [] }
+            const diff = computeLineDiff(seg.before, seg.after)
+            return json(res, 200, {
+              clientFamily: detected.family,
+              routeAction: "ultra-pure",
+              changed: seg.changed,
+              totalHits: stripped.totalHits,
+              ruleHits: stripped.ruleHits,
+              before: seg.before,
+              after: seg.after,
+              diff,
+            })
+          }
+
           const out = applyRulesToText(input, customRules, { scope, agent })
           const diff = computeLineDiff(input, out.text)
           const totalHits = out.hits.reduce((sum, h) => sum + h.count, 0)
           return json(res, 200, {
+            clientFamily: detected.family,
+            routeAction: "sanitize",
             changed: out.changed,
             totalHits,
             ruleHits: out.hits,

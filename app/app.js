@@ -19,6 +19,7 @@
     compactLines: true,
     config: null,
     groups: [],
+    allowlistClients: [],
     activeGroup: "all", // "all" or group id
     traces: [],
     selectedId: null,
@@ -199,12 +200,19 @@
     listEl.innerHTML = state.traces.map((t) => {
       const sel = t.id === state.selectedId ? " selected" : ""
       let badge = '<span class="badge badge-ok">原样放行</span>'
+      const isPure = t.routeAction === "ultra-pure"
       if (t.status === "in_flight") {
-        badge = t.applied ? `<span class="badge badge-mod">改写 ×${t.totalHits} · 请求中</span>` : '<span class="badge badge-dry">进行中…</span>'
+        badge = t.applied
+          ? (isPure ? `<span class="badge badge-pure">超纯净 ×${t.totalHits} · 请求中</span>` : `<span class="badge badge-mod">改写 ×${t.totalHits} · 请求中</span>`)
+          : '<span class="badge badge-dry">进行中…</span>'
       } else if (t.status === "error") {
-        badge = t.applied ? `<span class="badge badge-mod">已清洗 ×${t.totalHits} · 上游断开</span>` : '<span class="badge badge-err">上游断开/失败</span>'
+        badge = t.applied
+          ? (isPure ? `<span class="badge badge-pure">超纯净 ×${t.totalHits} · 上游断开</span>` : `<span class="badge badge-mod">已清洗 ×${t.totalHits} · 上游断开</span>`)
+          : '<span class="badge badge-err">上游断开/失败</span>'
       } else if (t.applied) {
-        badge = `<span class="badge badge-mod">已清洗 ×${t.totalHits}</span>`
+        badge = isPure
+          ? `<span class="badge badge-pure">超纯净剥离 ×${t.totalHits}</span>`
+          : `<span class="badge badge-mod">已清洗 ×${t.totalHits}</span>`
       } else if (t.changed) {
         badge = `<span class="badge badge-dry">模拟命中 ×${t.totalHits}</span>`
       }
@@ -313,7 +321,10 @@
     $("detail-empty").classList.add("hidden")
     $("detail-content").classList.remove("hidden")
 
-    $("det-agent").textContent = t.agent || "unknown"
+    const agentText = t.clientFamily && t.clientFamily !== t.agent
+      ? `${t.agent || "unknown"} → ${t.clientFamily}`
+      : (t.agent || "unknown")
+    $("det-agent").textContent = agentText
     $("det-model").textContent = t.model || "-"
     $("det-proto").textContent = t.protocol || "-"
 
@@ -322,8 +333,13 @@
     stEl.textContent = t.status === "error" ? "上游断开/失败" : t.status === "in_flight" ? "进行中" : "上游已完成"
 
     const modeEl = $("det-mode")
-    modeEl.className = "badge " + (t.applied ? "badge-mod" : "badge-dry")
-    modeEl.textContent = t.applied ? `已清洗 ×${t.totalHits}` : t.changed ? `Dry-Run 命中 ×${t.totalHits}` : `未命中 (${t.mode})`
+    const isPure = t.routeAction === "ultra-pure"
+    modeEl.className = "badge " + (t.applied ? (isPure ? "badge-pure" : "badge-mod") : "badge-dry")
+    modeEl.textContent = t.applied
+      ? (isPure ? `超纯净剥离 ×${t.totalHits}` : `规则清洗 ×${t.totalHits}`)
+      : t.changed
+        ? `Dry-Run (${isPure ? "超纯净" : "清洗"}) ×${t.totalHits}`
+        : `未命中 (${t.mode})`
 
     const u = t.output?.usage
     const meta = [
@@ -460,8 +476,26 @@
     if (!data) return
     state.config = data.config
     state.groups = data.groups || []
+    state.allowlistClients = data.allowlistClients || []
     populateGroupFormSelect()
+    renderAllowlistBox()
     renderRulesStudio()
+  }
+
+  function renderAllowlistBox() {
+    if (!state.config) return
+    const allowed = new Set(state.config.sanitizeAllowlist || [])
+    const box = $("allowlist-checks")
+    if (box) {
+      box.innerHTML = (state.allowlistClients || []).map((c) => `
+        <label class="check-label" title="${esc(c.zh || c.label)}">
+          <input type="checkbox" class="allowlist-cb" data-client-id="${esc(c.id)}" ${allowed.has(c.id) ? "checked" : ""}>
+          <span>${esc(c.label)}</span>
+        </label>
+      `).join("")
+    }
+    const xmlCb = $("toggle-strip-user-xml")
+    if (xmlCb) xmlCb.checked = state.config.ultraPureStripUserXml !== false
   }
 
   function populateGroupFormSelect() {
@@ -557,6 +591,8 @@
     const data = await apiPost("./api/rules", nextCfg)
     if (!data) return
     state.config = data.config
+    if (data.allowlistClients) state.allowlistClients = data.allowlistClients
+    renderAllowlistBox()
     renderRulesStudio()
     await refreshSummary()
     showToast(msg)
@@ -606,6 +642,10 @@
       "# Codex desktop context",
       "You are running inside the Codex (desktop) app.",
     ].join("\n"),
+    other: [
+      "You are a third-party chat assistant with built-in memory injection.",
+      "Custom profile and memory metadata instructions should be completely stripped in Smart / Ultra-Pure mode.",
+    ].join("\n"),
     multi: [
       "You are OpenCode, the best coding agent on the planet.",
       "You operate exclusively in Cursor, the world's best IDE.",
@@ -631,9 +671,12 @@
     if (!data) return
     state.lastBenchAfter = data.after || ""
     $("btn-copy-bench").classList.toggle("hidden", !data.after)
+    const routeTag = data.routeAction === "ultra-pure"
+      ? `识别: ${data.clientFamily || "other"} → 超纯净剥离`
+      : `识别: ${data.clientFamily || "auto"} → 规则清洗`
     $("bench-summary").textContent = data.changed
-      ? `命中 ${data.totalHits} 处 · ${data.before.length} → ${data.after.length} chars`
-      : "未命中任何规则（原样放行）"
+      ? `${routeTag} · 命中 ${data.totalHits} 处 · ${data.before.length} → ${data.after.length} chars`
+      : `${routeTag} · 未命中（原样放行）`
     $("bench-hits").innerHTML = (data.ruleHits || []).map((h) =>
       `<span class="badge badge-mod">${esc(h.ruleName)} ×${h.count}</span>`
     ).join("")
@@ -679,6 +722,7 @@
         const { config } = JSON.parse(ev.data)
         if (config) {
           state.config = config
+          renderAllowlistBox()
           renderRulesStudio()
         }
       } catch {}
@@ -777,7 +821,16 @@
         const next = { ...state.config }
         if (target === "off") next.enabled = false
         else { next.enabled = true; next.mode = target }
-        await saveConfig(next, target === "enforce" ? "已切换为「执行清洗」" : target === "dry-run" ? "已切换为「仅监控 Dry-Run」" : "已暂停清洗")
+        await saveConfig(
+          next,
+          target === "smart"
+            ? "已切换为「智能分流」（4 大编程客户端清洗，其余超纯净）"
+            : target === "enforce"
+              ? "已切换为「全量清洗」"
+              : target === "dry-run"
+                ? "已切换为「仅监控 Dry-Run」"
+                : "已暂停处理"
+        )
       } catch (e) {
         showToast(`切换失败: ${e.message}`)
       }
@@ -810,6 +863,27 @@
       showToast("已清空监控记录")
     } catch (err) {
       showToast(`清空失败: ${err.message}`)
+    }
+  })
+
+  // Allowlist toggles
+  $("allowlist-checks").addEventListener("change", async () => {
+    if (!state.config) return
+    const nextList = [...document.querySelectorAll(".allowlist-cb:checked")].map((el) => el.dataset.clientId)
+    try {
+      await saveConfig({ ...state.config, sanitizeAllowlist: nextList }, "白名单已更新并立即生效")
+    } catch (err) {
+      showToast(`保存失败: ${err.message}`)
+      renderAllowlistBox()
+    }
+  })
+  $("toggle-strip-user-xml").addEventListener("change", async (e) => {
+    if (!state.config) return
+    try {
+      await saveConfig({ ...state.config, ultraPureStripUserXml: e.target.checked }, e.target.checked ? "已开启用户轮次记忆 XML 剥离" : "已关闭用户轮次记忆 XML 剥离")
+    } catch (err) {
+      showToast(`保存失败: ${err.message}`)
+      renderAllowlistBox()
     }
   })
 
@@ -851,6 +925,8 @@
       const data = await apiPost("./api/rules/reset", {})
       if (data) {
         state.config = data.config
+        if (data.allowlistClients) state.allowlistClients = data.allowlistClients
+        renderAllowlistBox()
         renderRulesStudio()
         await refreshSummary()
         showToast("已恢复默认预设规则")
