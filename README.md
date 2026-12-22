@@ -60,6 +60,7 @@ magpie plugin add github:hongyuqi1900-g/magpie-prompt-guard
 - `scrubToolDescriptions`: 设为 `true` 时，在 `onProvider` 阶段同步清洗目标供应商请求中 `tools[].description` 的品牌词（不影响工具名和参数结构）。
 - `toolTargetProviders`: 工具描述清洗生效的供应商 ID 或账号种类列表（默认 `["agy-cli"]`，填 `["*"]` 表示全部）。
 - `extraToolReplace`: 附加给工具描述清洗的自定义词典，例如 `{ "MyInternalTool": "the workspace tool" }`。
+- `port` 被占用时（例如 Magpie 更换插件宿主进程的瞬间由旧宿主短暂占住 3498），Prompt Guard 会先快速重试、随后降速后台持续重试，端口一释放就自动接管，不再因 `EADDRINUSE` 直接放弃；`deactivate` / `dispose` 会主动交还端口。
 
 ## 数据持久化
 

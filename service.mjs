@@ -322,27 +322,106 @@ export function serve(options = {}) {
   const token = String(options.token || randomBytes(32).toString("hex"))
   const store = options.store || getStore(options)
   const server = createServer(createHandler({ ...options, port, token, store }))
+  // Magpie restarts its plugin host on every plugin change, and the retiring
+  // host can hold this fixed port for a while: a hundred seconds is normal
+  // when a plugin's init hangs, and prompt-guard never got the port back then
+  // (the 30 x 2s budget ran out, the feature stayed off for that host's whole
+  // life). So: fast retries first, then slower ones for as long as we live.
+  const fastDelay = Number(options.retryDelayMs) >= 0 ? Number(options.retryDelayMs) : 2000
+  const slowDelay = Number(options.slowRetryDelayMs) >= 0 ? Number(options.slowRetryDelayMs) : 5000
+  const FAST_TRIES = 30
+  let closing = false
+  let retryTimer = null
+  let settleReady = () => {}
 
   const ready = new Promise((resolve) => {
+    settleReady = resolve
     let tries = 0
-    const attempt = () => server.listen(port, host)
+    const attempt = () => {
+      retryTimer = null
+      if (closing) return
+      server.listen(port, host)
+    }
+    const later = (ms) => {
+      retryTimer = setTimeout(attempt, ms)
+      if (retryTimer.unref) retryTimer.unref()
+    }
     server.on("listening", () => {
+      tries = 0
+      if (closing) {
+        // stop() ran while a listen attempt was in flight: drop it again
+        server.close()
+        return
+      }
       const addr = server.address()
       const actualPort = typeof addr === "object" && addr ? addr.port : port
       resolve(actualPort)
     })
     server.on("error", (e) => {
-      if (e?.code === "EADDRINUSE" && tries++ < 30 && port !== 0) {
-        setTimeout(attempt, 2000)
-      } else {
+      if (closing) return resolve(null)
+      if (e?.code !== "EADDRINUSE" || port === 0) {
         console.error("[prompt-guard] failed to listen:", e?.message || e)
-        resolve(null)
+        return resolve(null)
       }
+      tries++
+      if (tries === 1) {
+        // Say who has the port: during a host handover it is another
+        // prompt-guard (still serving the page, and going away), while a
+        // foreign program on 3498 means the console will never get it.
+        void whoHasPort(port, host).then((holder) => {
+          if (closing) return
+          if (holder === "prompt-guard") {
+            console.log(`[prompt-guard] 127.0.0.1:${port} is still held by another prompt-guard instance (host handover); taking over when it lets go`)
+          } else if (holder) {
+            console.log(`[prompt-guard] 127.0.0.1:${port} is held by ${holder}; retrying in the background`)
+          }
+        })
+      }
+      if (tries === FAST_TRIES + 1) {
+        console.log(`[prompt-guard] still waiting for 127.0.0.1:${port} after ${Math.round(((tries - 1) * fastDelay) / 1000)}s; keeping at it every ${slowDelay / 1000}s`)
+      }
+      later(tries <= FAST_TRIES ? fastDelay : slowDelay)
     })
     attempt()
   })
 
-  return { server, port, token, store, ready }
+  // Hand the port back: on plugin deactivate/unload, and on a host that is
+  // being replaced while this instance is still retrying.
+  const stop = () =>
+    new Promise((resolve) => {
+      closing = true
+      if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      settleReady(null) // no-op if it already resolved with the port
+      if (!server.listening) return resolve()
+      server.close(() => resolve())
+      // open SSE streams would otherwise keep the socket and the port alive
+      if (typeof server.closeAllConnections === "function") server.closeAllConnections()
+    })
+
+  return { server, port, token, store, ready, stop }
+}
+
+// whoHasPort says what answers on host:port: "prompt-guard" for one of our own
+// instances (version included), a service name for something else we can name,
+// or "" when nothing answers - so the log line does not guess.
+async function whoHasPort(port, host) {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), 800)
+  if (timer.unref) timer.unref()
+  try {
+    const res = await fetch(`http://${host}:${port}/api/health`, { signal: ctl.signal })
+    const body = await res.json().catch(() => null)
+    if (body?.service === "prompt-guard") return "prompt-guard"
+    if (body?.service) return `another service (${String(body.service)})`
+    return "another service"
+  } catch {
+    return ""
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function readJsonBody(req) {
